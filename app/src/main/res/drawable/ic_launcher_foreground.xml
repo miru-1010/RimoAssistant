@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 중앙 원형 포인트 -->
+    <path
+        android:fillColor="#B08968"
+        android:pathData="M54,30 A24,24 0 1,0 54,78 A24,24 0 1,0 54,30 Z" />
+    <!-- 음성 파형 3줄 -->
+    <path
+        android:fillColor="#FFF8F0"
+        android:pathData="M45,47 C45,45.9 45.9,45 47,45 C48.1,45 49,45.9 49,47 L49,61 C49,62.1 48.1,63 47,63 C45.9,63 45,62.1 45,61 Z" />
+    <path
+        android:fillColor="#FFF8F0"
+        android:pathData="M52,41 C52,39.9 52.9,39 54,39 C55.1,39 56,39.9 56,41 L56,67 C56,68.1 55.1,69 54,69 C52.9,69 52,68.1 52,67 Z" />
+    <path
+        android:fillColor="#FFF8F0"
+        android:pathData="M59,47 C59,45.9 59.9,45 61,45 C62.1,45 63,45.9 63,47 L63,61 C63,62.1 62.1,63 61,63 C59.9,63 59,62.1 59,61 Z" />
+</vector>
