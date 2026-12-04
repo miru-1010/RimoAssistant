@@ -1,0 +1,395 @@
+package com.kylon.assistant.presentation.main
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.kylon.assistant.presentation.theme.RimoAccent
+import com.kylon.assistant.presentation.theme.RimoBackground
+import com.kylon.assistant.presentation.theme.RimoCard
+import com.kylon.assistant.presentation.theme.RimoCorner
+import com.kylon.assistant.presentation.theme.RimoOnAccent
+import com.kylon.assistant.presentation.theme.RimoSuccess
+import com.kylon.assistant.presentation.theme.RimoText
+import com.kylon.assistant.presentation.theme.RimoWarning
+
+data class ChatMessage(
+    val text: String,
+    val fromUser: Boolean,
+    val id: Long = System.nanoTime()
+)
+
+@Composable
+fun MainScreen(
+    messages: List<ChatMessage>,
+    isLoading: Boolean,
+    savedKeysText: String,
+    savedKeyCount: Int,
+    overlayGranted: Boolean,
+    onSend: (String) -> Unit,
+    onSaveKeys: (String) -> Unit,
+    onRequestOverlay: () -> Unit
+) {
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var keysInput by rememberSaveable(savedKeysText) { mutableStateOf(savedKeysText) }
+    var input by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (settingsOpen) 180f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "arrow"
+    )
+
+    LaunchedEffect(messages.size, isLoading) {
+        val count = messages.size + if (isLoading) 1 else 0
+        if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+
+    fun submit() {
+        val t = input.trim()
+        if (t.isNotEmpty() && !isLoading) {
+            onSend(t)
+            input = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RimoBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "리모",
+                color = RimoText,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { settingsOpen = !settingsOpen }) {
+                Text("설정 ", color = RimoAccent)
+                Text("▾", color = RimoAccent, modifier = Modifier.rotate(arrowRotation))
+            }
+        }
+
+        AnimatedVisibility(
+            visible = settingsOpen,
+            enter = expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(tween(200)),
+            exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(tween(150))
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                shape = RoundedCornerShape(RimoCorner),
+                colors = CardDefaults.cardColors(containerColor = RimoCard, contentColor = RimoText)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Gemini API 키", fontWeight = FontWeight.Bold, color = RimoText)
+                    Spacer(Modifier.height(4.dp))
+                    Text("여러 개는 줄바꿈 또는 쉼표로 구분합니다.", fontSize = 12.sp, color = RimoText)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = keysInput,
+                        onValueChange = { keysInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(RimoCorner),
+                        colors = fieldColors()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SquishyButton(onClick = { onSaveKeys(keysInput) }) {
+                            Text("저장")
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            text = if (savedKeyCount > 0) "저장된 키 ${savedKeyCount}개" else "저장된 키 없음",
+                            color = if (savedKeyCount > 0) RimoSuccess else RimoWarning,
+                            fontSize = 13.sp
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = onRequestOverlay,
+                            enabled = !overlayGranted,
+                            shape = RoundedCornerShape(RimoCorner)
+                        ) { Text("다른 앱 위에 표시 허용", color = RimoText) }
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            text = if (overlayGranted) "허용됨" else "미허용",
+                            color = if (overlayGranted) RimoSuccess else RimoWarning,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
+        ) {
+            items(messages, key = { it.id }) { msg ->
+                Box(modifier = Modifier.animateItem()) {
+                    SquishyBubble(msg)
+                }
+            }
+            if (isLoading) {
+                item(key = "loading") {
+                    TypingBubble()
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("리모에게 요청", color = RimoText.copy(alpha = 0.5f)) },
+                maxLines = 4,
+                shape = RoundedCornerShape(RimoCorner),
+                colors = fieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() })
+            )
+            Spacer(Modifier.size(8.dp))
+            SquishyButton(
+                onClick = { submit() },
+                enabled = input.isNotBlank() && !isLoading
+            ) {
+                Text("전송")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SquishyBubble(message: ChatMessage) {
+    val user = message.fromUser
+    var appeared by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) { appeared = true }
+
+    val scale by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0.78f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "bubbleScale"
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = tween(180),
+        label = "bubbleAlpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(alpha)
+            .scale(
+                scale = scale,
+                transformOrigin = TransformOrigin(if (user) 1f else 0f, 1f)
+            ),
+        contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Surface(
+            color = if (user) RimoAccent else RimoCard,
+            contentColor = if (user) RimoOnAccent else RimoText,
+            shape = RoundedCornerShape(
+                topStart = RimoCorner,
+                topEnd = RimoCorner,
+                bottomStart = if (user) RimoCorner else 6.dp,
+                bottomEnd = if (user) 6.dp else RimoCorner
+            ),
+            modifier = Modifier.widthIn(max = 300.dp)
+        ) {
+            Text(
+                text = message.text,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+    }
+}
+
+@Composable
+private fun TypingBubble() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+        Surface(
+            color = RimoCard,
+            shape = RoundedCornerShape(
+                topStart = RimoCorner,
+                topEnd = RimoCorner,
+                bottomStart = 6.dp,
+                bottomEnd = RimoCorner
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(3) { idx ->
+                    val dotScale by transition.animateFloat(
+                        initialValue = 0.65f,
+                        targetValue = 1.2f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(
+                                durationMillis = 480,
+                                delayMillis = idx * 140,
+                                easing = FastOutSlowInEasing
+                            ),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "dot$idx"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .scale(dotScale)
+                            .clip(CircleShape)
+                            .background(RimoAccent)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SquishyButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "btnPress"
+    )
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = Modifier.scale(scale),
+        shape = RoundedCornerShape(RimoCorner),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = RimoAccent,
+            contentColor = RimoOnAccent,
+            disabledContainerColor = RimoCard,
+            disabledContentColor = RimoText.copy(alpha = 0.4f)
+        )
+    ) { content() }
+}
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = RimoText,
+    unfocusedTextColor = RimoText,
+    focusedBorderColor = RimoAccent,
+    unfocusedBorderColor = RimoAccent.copy(alpha = 0.5f),
+    focusedContainerColor = RimoCard,
+    unfocusedContainerColor = RimoCard,
+    cursorColor = RimoAccent
+)
