@@ -140,7 +140,7 @@ object RimoRuntime {
         loadProviderState(provider)
     }
 
-    fun fun updateAutoRouteEnabled(enabled: Boolean) {
+    fun updateAutoRouteEnabled(enabled: Boolean) {
         autoRouteEnabled = enabled
         prefs.edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
         if (!enabled) activeRouteBadge = ""
