@@ -6,6 +6,8 @@ import com.kylon.assistant.data.local.entity.PlaceEntity
 import com.kylon.assistant.data.local.entity.RoutineEntity
 import com.kylon.assistant.data.remote.llm.LlmClient
 import com.kylon.assistant.data.remote.rotator.NoKeyConfiguredException
+import com.kylon.assistant.domain.action.Channel
+import com.kylon.assistant.domain.action.WebSites
 import com.kylon.assistant.domain.prompt.KylonSystemPrompt
 import com.kylon.assistant.domain.tool.AgentTools
 import com.kylon.assistant.domain.tool.GeoPoint
@@ -54,11 +56,14 @@ class AgentOrchestrator(
     private val dao: KylonDao,
     private val llm: LlmClient,
     private val actions: SystemActions,
+    private val messageFlow: MessageFlow,
     private val showRouteCard: (RouteCardRequest) -> Boolean = { false }
 ) {
     suspend fun handle(rawInput: String): String {
         val text = stripWakeWord(rawInput)
         if (text.isBlank()) return "요청 내용을 입력해 주세요."
+        messageFlow.handle(text)?.let { return it }
+        tryWebsite(text)?.let { return it }
         tryTimer(text)?.let { return it }
         tryAlarm(text)?.let { return it }
         tryRoute(text)?.let { return it }
@@ -70,6 +75,20 @@ class AgentOrchestrator(
 
     private fun stripWakeWord(s: String): String =
         s.replace(Regex("^\\s*(?:헤이\\s*리모|리모야)[\\s,.!?]*"), "").trim()
+
+    private val webRegex = Regex(
+        "^(.+?)\\s*(?:(?:웹\\s*사이트|사이트|홈페이지|웹)(?:으로|로|에)?\\s*(?:접속|열어|띄워|켜|들어가)|접속)(?:\\s*해)?(?:\\s*(?:줘|줄래|주세요))?[.!]?$"
+    )
+
+    private fun tryWebsite(text: String): String? {
+        val site = webRegex.find(text)?.groupValues?.get(1)?.trim() ?: return null
+        val url = WebSites.exact(site) ?: return null // 모르는 이름은 LLM이 추론
+        return openSite(site, url)
+    }
+
+    private fun openSite(label: String, url: String): String =
+        if (actions.openWebsite(url)) "$label 사이트를 열었습니다."
+        else "사이트를 열지 못했습니다. 브라우저에서 직접 접속해 주세요."
 
     private fun tryTimer(text: String): String? {
         if (!text.contains("타이머") || Regex("취소|삭제|끄|해제").containsMatchIn(text)) return null
@@ -296,12 +315,18 @@ class AgentOrchestrator(
         is ToolInvocation.NavigateMap -> navigate(call.destination, parseMode(call.mode), call.origin)
         is ToolInvocation.ManageRoutine -> manageRoutine(call)
         is ToolInvocation.ManageMemory -> manageMemory(call)
+        is ToolInvocation.SaveContact -> messageFlow.saveContact(call.name, call.phone, call.alias)
+        is ToolInvocation.DraftMessage -> messageFlow.draft(
+            call.recipient, if (call.channel == "kakao") Channel.KAKAO else Channel.SMS, call.body
+        )
         is ToolInvocation.LaunchApp -> launch(call)
         is ToolInvocation.Invalid -> "${call.reason} 다시 말씀해 주세요."
     }
 
     private fun launch(call: ToolInvocation.LaunchApp): String = when (call.action) {
         "open_app" -> call.appName?.let { launchReply(it, null) } ?: "실행할 앱 이름을 알려주세요."
+        "open_website" -> WebSites.resolve(call.site, call.url)
+            ?.let { openSite(call.site ?: it, it) } ?: "열 사이트를 알려주세요."
         "set_alarm" -> {
             val h = call.hour
             val m = call.minute ?: 0

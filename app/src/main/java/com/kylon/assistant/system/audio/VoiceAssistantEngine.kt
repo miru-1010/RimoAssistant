@@ -47,6 +47,7 @@ class VoiceAssistantEngine(
     private var pendingStart: Runnable? = null
     private var singleCallback: ((String) -> Unit)? = null
     private var wakeCallback: ((String) -> Unit)? = null
+    private var afterSpeech: ((String) -> Unit)? = null
     private var errorCount = 0
     private var isPaused = false
     private val watchdog = Runnable { handleError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
@@ -75,6 +76,20 @@ class VoiceAssistantEngine(
         stopRecognition()
         singleCallback = null
         resumeWakeLoop(RESTART_DELAY_MS)
+    }
+
+    fun speakThenListen(text: String, onResult: (String) -> Unit) {
+        if (isPaused) return
+        afterSpeech = onResult
+        if (!speak(text)) {
+            afterSpeech = null
+            startSingleCommand(onResult)
+        }
+    }
+
+    fun cancelAsk() {
+        afterSpeech = null
+        cancelSingleCommand()
     }
 
     fun startWakeWordLoop(onCommandRecognized: (String) -> Unit) {
@@ -141,6 +156,7 @@ class VoiceAssistantEngine(
     }
 
     fun destroy() {
+        afterSpeech = null
         isWakeLoopEnabled = false
         wakeCallback = null
         singleCallback = null
@@ -186,10 +202,13 @@ class VoiceAssistantEngine(
         if (!isSpeaking || utteranceId != utteranceCount.toString()) return
         isSpeaking = false
         onSpeechFinished()
-        resumeWakeLoop(RESTART_DELAY_MS)
+        val next = afterSpeech
+        afterSpeech = null
+        if (next != null) startSingleCommand(next) else resumeWakeLoop(RESTART_DELAY_MS)
     }
 
     private fun stopSpeaking() {
+        afterSpeech = null
         val wasSpeaking = isSpeaking
         isSpeaking = false
         utteranceCount++

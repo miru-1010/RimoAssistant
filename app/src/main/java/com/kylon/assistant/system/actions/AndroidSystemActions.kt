@@ -23,6 +23,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.min
 
 class AndroidSystemActions(context: Context) : SystemActions {
 
@@ -144,7 +146,18 @@ class AndroidSystemActions(context: Context) : SystemActions {
         )
     }
 
-    // ---------- 앱 실행 ----------
+    // ---------- 웹사이트 열기 ----------
+
+    override fun openWebsite(url: String): Boolean {
+        val raw = url.trim()
+        if (raw.isEmpty()) return false
+        val full = if (raw.contains("://")) raw else "https://$raw"
+        val uri = Uri.parse(full)
+        if (uri.scheme?.lowercase() !in listOf("http", "https")) return false
+        return start(Intent(Intent.ACTION_VIEW, uri))
+    }
+
+    // ---------- 앱 실행 (유사도 기반 자동 매칭) ----------
 
     @Suppress("DEPRECATION")
     override fun launchApp(appName: String): Boolean {
@@ -160,12 +173,30 @@ class AndroidSystemActions(context: Context) : SystemActions {
         val match = labeled.firstOrNull { it.second == target }
             ?: labeled.firstOrNull { it.second.contains(target) }
             ?: labeled.firstOrNull { it.second.length >= 2 && target.contains(it.second) }
+            ?: labeled.maxByOrNull { similarity(target, it.second) }
+                ?.takeIf { similarity(target, it.second) >= 0.45 }
         val pkg = match?.first?.activityInfo?.packageName ?: return false
         val intent = pm.getLaunchIntentForPackage(pkg) ?: return false
         return start(intent)
     }
 
     private fun normalize(s: String): String = s.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+
+    private fun similarity(a: String, b: String): Double {
+        val maxLen = max(a.length, b.length)
+        if (maxLen == 0) return 1.0
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                dp[j] = if (a[i - 1] == b[j - 1]) prev else 1 + min(prev, min(dp[j], dp[j - 1]))
+                prev = temp
+            }
+        }
+        return 1.0 - (dp[b.length].toDouble() / maxLen)
+    }
 
     // ---------- 알람/타이머 ----------
 
@@ -202,14 +233,20 @@ class AndroidSystemActions(context: Context) : SystemActions {
         const val NAVER_MAP_PKG = "com.nhn.android.nmap"
         val ALIASES = mapOf(
             "카톡" to "카카오톡",
+            "카카오" to "카카오톡",
             "유튜브" to "youtube",
+            "유튭" to "youtube",
+            "너튜브" to "youtube",
             "크롬" to "chrome",
             "지메일" to "gmail",
             "구글지도" to "maps",
             "구글맵" to "maps",
             "플레이스토어" to "play스토어",
             "인스타" to "instagram",
-            "인스타그램" to "instagram"
+            "인스타그램" to "instagram",
+            "페북" to "facebook",
+            "배민" to "배달의민족",
+            "당근" to "당근마켓"
         )
     }
 }

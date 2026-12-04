@@ -70,8 +70,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kylon.assistant.RimoRuntime
 import com.kylon.assistant.presentation.theme.RimoAccent
 import com.kylon.assistant.presentation.theme.RimoBackground
 import com.kylon.assistant.presentation.theme.RimoCard
@@ -108,8 +110,11 @@ fun MainScreen(
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var keysInput by rememberSaveable(savedKeysText) { mutableStateOf(savedKeysText) }
+    var contactName by rememberSaveable { mutableStateOf("") }
+    var contactPhone by rememberSaveable { mutableStateOf("") }
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val voice = RimoRuntime.voice
 
     val arrowRotation by animateFloatAsState(
         targetValue = if (settingsOpen) 180f else 0f,
@@ -177,7 +182,7 @@ fun MainScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 380.dp)
+                        .heightIn(max = 460.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
@@ -189,8 +194,8 @@ fun MainScreen(
                         value = keysInput,
                         onValueChange = { keysInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                        maxLines = 6,
+                        minLines = 2,
+                        maxLines = 4,
                         shape = RoundedCornerShape(RimoCorner),
                         colors = fieldColors()
                     )
@@ -206,11 +211,104 @@ fun MainScreen(
                             fontSize = 13.sp
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     PermissionRow("다른 앱 위에 표시 허용", overlayGranted, onRequestOverlay)
                     PermissionRow("마이크 허용", micGranted, onRequestMic)
                     ToggleRow("호출 대기 (리모야)", wakeEnabled, onToggleWake)
                     ToggleRow("음성 응답", ttsEnabled, onToggleTts)
+
+                    SectionDivider()
+
+                    // 내 목소리 누적 학습 섹션
+                    Text("내 목소리 학습 ('리모야' 호출 인식)", fontWeight = FontWeight.Bold, color = RimoText)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (voice.isEnrolling) voice.enrollStatus else voice.voiceProfileSummary,
+                        fontSize = 12.sp,
+                        color = if (voice.isEnrolling) RimoAccent
+                        else if (voice.isVoiceTrained) RimoSuccess
+                        else RimoText.copy(alpha = 0.75f)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (voice.isEnrolling) {
+                            OutlinedButton(
+                                onClick = { RimoRuntime.stopMyVoiceEnroll() },
+                                shape = RoundedCornerShape(RimoCorner)
+                            ) {
+                                Text("중지 (지금까지 저장)", color = RimoText, fontSize = 12.sp)
+                            }
+                        } else {
+                            SquishyButton(onClick = { RimoRuntime.enrollMyVoice(5) }) {
+                                Text(if (voice.enrolledCount == 0) "목소리 학습 (+5회)" else "추가 학습 (+5회)")
+                            }
+                            Spacer(Modifier.size(6.dp))
+                            OutlinedButton(
+                                onClick = { RimoRuntime.enrollMyVoice(10) },
+                                shape = RoundedCornerShape(RimoCorner)
+                            ) {
+                                Text("+10회", color = RimoText, fontSize = 12.sp)
+                            }
+                            if (voice.isVoiceTrained) {
+                                Spacer(Modifier.size(6.dp))
+                                TextButton(onClick = { RimoRuntime.clearMyVoice() }) {
+                                    Text("초기화", color = RimoWarning, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    SectionDivider()
+
+                    // 연락처 빠른 등록 섹션
+                    Text("연락처 등록 (문자·카톡 발송용)", fontWeight = FontWeight.Bold, color = RimoText)
+                    Spacer(Modifier.height(4.dp))
+                    Text("음성으로도 '홍길동 번호 010-1234-5678 저장해줘'라고 말할 수 있습니다.", fontSize = 11.sp, color = RimoText.copy(alpha = 0.7f))
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = contactName,
+                            onValueChange = { contactName = it },
+                            modifier = Modifier.weight(0.9f),
+                            placeholder = { Text("이름", fontSize = 12.sp, color = RimoText.copy(alpha = 0.5f)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(RimoCorner),
+                            colors = fieldColors()
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        OutlinedTextField(
+                            value = contactPhone,
+                            onValueChange = { contactPhone = it },
+                            modifier = Modifier.weight(1.3f),
+                            placeholder = { Text("010-0000-0000", fontSize = 12.sp, color = RimoText.copy(alpha = 0.5f)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            shape = RoundedCornerShape(RimoCorner),
+                            colors = fieldColors()
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        SquishyButton(
+                            onClick = {
+                                RimoRuntime.registerContact(contactName, contactPhone)
+                                contactName = ""
+                                contactPhone = ""
+                            },
+                            enabled = contactName.isNotBlank() && contactPhone.isNotBlank()
+                        ) {
+                            Text("등록")
+                        }
+                    }
+                    if (RimoRuntime.savedContacts.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "등록됨: " + RimoRuntime.savedContacts.take(5).joinToString(", ") { "${it.name}(${it.phone})" },
+                            fontSize = 12.sp,
+                            color = RimoSuccess
+                        )
+                    }
                 }
             }
         }
@@ -233,6 +331,15 @@ fun MainScreen(
                     TypingBubble()
                 }
             }
+        }
+
+        RimoRuntime.pendingMessage?.let { p ->
+            MessageConfirmCard(
+                message = p,
+                onSend = { RimoRuntime.answerPending(p.id, true) },
+                onCancel = { RimoRuntime.answerPending(p.id, false) }
+            )
+            Spacer(Modifier.height(6.dp))
         }
 
         Row(
@@ -265,6 +372,17 @@ fun MainScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SectionDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+            .height(1.dp)
+            .background(RimoAccent.copy(alpha = 0.25f))
+    )
 }
 
 @Composable

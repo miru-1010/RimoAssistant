@@ -1,8 +1,10 @@
 package com.kylon.assistant
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -16,11 +18,14 @@ import com.kylon.assistant.data.local.KylonDatabase
 import com.kylon.assistant.data.remote.llm.LlmClient
 import com.kylon.assistant.data.remote.rotator.MultiKeyRotator
 import com.kylon.assistant.domain.usecase.AgentOrchestrator
+import com.kylon.assistant.domain.usecase.MessageFlow
 import com.kylon.assistant.domain.usecase.RouteCardRequest
 import com.kylon.assistant.presentation.main.ChatMessage
+import com.kylon.assistant.system.actions.AndroidMessageGateway
 import com.kylon.assistant.system.actions.AndroidSystemActions
 import com.kylon.assistant.system.audio.VoiceAssistantEngine
 import com.kylon.assistant.system.overlay.AssistantOverlayService
+import com.kylon.assistant.system.overlay.MessageConfirmOverlay
 import com.kylon.assistant.system.overlay.RouteOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -29,17 +34,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+data class SavedContactItem(val name: String, val phone: String)
+
 /** 화면(MainActivity)과 대기 서비스가 함께 쓰는 객체. 메인 스레드에서 사용합니다. */
 object RimoRuntime {
 
     private const val PREFS = "rimo_prefs"
     private const val KEY_GEMINI = "gemini_keys"
     private const val KEY_TTS = "tts_enabled"
+    private const val KEY_CONTACTS_UI = "saved_contacts_ui"
 
     private lateinit var appContext: Context
     private lateinit var prefs: SharedPreferences
     private lateinit var dao: KylonDao
     private lateinit var actions: AndroidSystemActions
+    private lateinit var messageFlow: MessageFlow
     // 키를 다시 저장해도 HTTP 클라이언트는 하나만 재사용
     private val httpClient by lazy { LlmClient.defaultHttpClient() }
     private lateinit var orchestrator: AgentOrchestrator
@@ -50,7 +59,10 @@ object RimoRuntime {
     private var pendingCount = 0
     private var engine: VoiceAssistantEngine? = null
 
+    val pendingMessage get() = messageFlow.pending
+
     val messages = mutableStateListOf<ChatMessage>()
+    val savedContacts = mutableStateListOf<SavedContactItem>()
     var isLoading by mutableStateOf(false)
         private set
     var keysText by mutableStateOf("")
@@ -82,30 +94,116 @@ object RimoRuntime {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        dao = KylonDatabase.getInstance(appContext).kylonDao()
+        val db = KylonDatabase.getInstance(appContext)
+        dao = db.kylonDao()
         actions = AndroidSystemActions(appContext)
+        messageFlow = MessageFlow(
+            db.contactDao(),
+            AndroidMessageGateway(appContext)
+        )
         val saved = prefs.getString(KEY_GEMINI, "").orEmpty()
         keysText = saved
         applyKeys(parseKeys(saved))
+        loadSavedContactsUi()
 
         messages.add(ChatMessage("리모입니다. 요청을 입력해 주세요.", false))
         initialized = true
     }
 
     fun submit(text: String, showOverlay: Boolean = shouldUseOverlay()) {
+        engine?.cancelAsk()
         messages.add(ChatMessage(text, true))
+        run(showOverlay) { orchestrator.handle(text) }
+    }
+
+    fun answerPending(id: Long, approve: Boolean, fromOverlay: Boolean = false) {
+        if (messageFlow.pending?.id != id) return
+        engine?.cancelAsk()
+        MessageConfirmOverlay.hide(appContext)
+        run(fromOverlay) { if (approve) messageFlow.confirm(id) else messageFlow.cancel(id) }
+    }
+
+    fun registerContact(name: String, phone: String) {
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        if (cleanName.isEmpty() || cleanPhone.isEmpty()) {
+            showNotice("이름과 전화번호를 모두 입력해 주세요.")
+            return
+        }
+        scope.launch {
+            val reply = runCatching {
+                withContext(Dispatchers.Default) {
+                    messageFlow.saveContact(cleanName, cleanPhone, null)
+                }
+            }.getOrElse { "연락처 저장 중 오류가 발생했습니다." }
+
+            savedContacts.removeAll { it.name == cleanName }
+            savedContacts.add(0, SavedContactItem(cleanName, cleanPhone))
+            persistContactsUi()
+            messages.add(ChatMessage(reply, false))
+            Toast.makeText(appContext, reply, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun enrollMyVoice(batchSize: Int = 5) {
+        voice.startVoiceEnrollment(batchSize) { _, msg ->
+            messages.add(ChatMessage(msg, false))
+            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun stopMyVoiceEnroll() {
+        voice.stopVoiceEnrollment()
+    }
+
+    fun clearMyVoice() {
+        voice.clearVoiceProfile()
+        showNotice("학습된 목소리 데이터를 초기화했습니다.")
+    }
+
+    private fun loadSavedContactsUi() {
+        val raw = prefs.getString(KEY_CONTACTS_UI, "").orEmpty()
+        savedContacts.clear()
+        raw.lines().filter { it.contains("|") }.forEach { line ->
+            val parts = line.split("|", limit = 2)
+            if (parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                savedContacts.add(SavedContactItem(parts[0], parts[1]))
+            }
+        }
+    }
+
+    private fun persistContactsUi() {
+        val serialized = savedContacts.take(30).joinToString("\n") { "${it.name}|${it.phone}" }
+        prefs.edit().putString(KEY_CONTACTS_UI, serialized).apply()
+    }
+
+    private fun run(showOverlay: Boolean, block: suspend () -> String) {
         pendingCount++
         isLoading = true
         scope.launch {
             mutex.withLock {
+                MessageConfirmOverlay.hide(appContext)
                 if (showOverlay) AssistantOverlayService.showThinking(appContext)
-                val reply = runCatching {
-                    withContext(Dispatchers.Default) { orchestrator.handle(text) }
-                }.getOrElse { "요청 처리 중 오류가 발생했습니다. 다시 시도해 주세요." }
+                val reply = runCatching { withContext(Dispatchers.Default) { block() } }
+                    .getOrElse { "요청 처리 중 오류가 발생했습니다. 다시 시도해 주세요." }
                 messages.add(ChatMessage(reply, false))
-                val speaking = engine?.speak(reply) == true
-                if (showOverlay) {
-                    AssistantOverlayService.showReply(appContext, reply, speaking)
+                val p = messageFlow.pending
+                if (p != null) {
+                    if (showOverlay) {
+                        AssistantOverlayService.hide(appContext)
+                        MessageConfirmOverlay.show(
+                            appContext, p,
+                            onSend = { answerPending(p.id, true, true) },
+                            onCancel = { answerPending(p.id, false, true) }
+                        )
+                    }
+                    val hasMic = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (hasMic) voice.speakThenListen(reply) { submit(it, showOverlay) }
+                    else engine?.speak(reply)
+                } else {
+                    val speaking = engine?.speak(reply) == true
+                    if (showOverlay) AssistantOverlayService.showReply(appContext, reply, speaking)
                 }
             }
             pendingCount--
@@ -157,6 +255,7 @@ object RimoRuntime {
             dao = dao,
             llm = LlmClient(MultiKeyRotator(geminiKeys = keys), httpClient),
             actions = actions,
+            messageFlow = messageFlow,
             showRouteCard = ::launchRouteCard
         )
     }
