@@ -46,6 +46,9 @@ object RimoRuntime {
     private const val KEY_KEYS_PREFIX = "ai_keys_"
     private const val KEY_MODEL_PREFIX = "ai_model_"
     private const val KEY_CUSTOM_URL = "ai_custom_base_url"
+    private const val KEY_AUTO_ROUTE = "ai_auto_route"
+    private const val KEY_FAST_PROVIDER = "ai_fast_provider"
+    private const val KEY_COMPLEX_PROVIDER = "ai_complex_provider"
     private const val KEY_TTS = "tts_enabled"
     private const val KEY_CONTACTS_UI = "saved_contacts_ui"
 
@@ -80,6 +83,15 @@ object RimoRuntime {
     var keyCount by mutableIntStateOf(0)
         private set
 
+    var autoRouteEnabled by mutableStateOf(false)
+        private set
+    var fastProvider by mutableStateOf(KeyProvider.GROQ)
+        private set
+    var complexProvider by mutableStateOf(KeyProvider.GEMINI)
+        private set
+    var activeRouteBadge by mutableStateOf("")
+        private set
+
     var isServiceRunning by mutableStateOf(false)
     var isUiAlive = false
 
@@ -110,6 +122,11 @@ object RimoRuntime {
             db.contactDao(),
             AndroidMessageGateway(appContext)
         )
+
+        autoRouteEnabled = prefs.getBoolean(KEY_AUTO_ROUTE, false)
+        fastProvider = KeyProvider.fromId(prefs.getString(KEY_FAST_PROVIDER, KeyProvider.GROQ.id))
+        complexProvider = KeyProvider.fromId(prefs.getString(KEY_COMPLEX_PROVIDER, KeyProvider.GEMINI.id))
+
         val savedProvider = KeyProvider.fromId(prefs.getString(KEY_PROVIDER, KeyProvider.GEMINI.id))
         loadProviderState(savedProvider)
         loadSavedContactsUi()
@@ -123,17 +140,39 @@ object RimoRuntime {
         loadProviderState(provider)
     }
 
+    fun setAutoRouteEnabled(enabled: Boolean) {
+        autoRouteEnabled = enabled
+        prefs.edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
+        if (!enabled) activeRouteBadge = ""
+        rebuildOrchestrator()
+    }
+
+    fun setFastProvider(provider: KeyProvider) {
+        fastProvider = provider
+        prefs.edit().putString(KEY_FAST_PROVIDER, provider.id).apply()
+        rebuildOrchestrator()
+    }
+
+    fun setComplexProvider(provider: KeyProvider) {
+        complexProvider = provider
+        prefs.edit().putString(KEY_COMPLEX_PROVIDER, provider.id).apply()
+        rebuildOrchestrator()
+    }
+
+    fun hasKeysFor(provider: KeyProvider): Boolean =
+        parseKeys(loadRawKeysFor(provider)).isNotEmpty()
+
     private fun loadProviderState(provider: KeyProvider) {
         selectedProvider = provider
         val savedKeys = loadRawKeysFor(provider)
-        val savedModel = prefs.getString(KEY_MODEL_PREFIX + provider.id, "").orEmpty()
-            .ifBlank { provider.defaultModel }
+        val savedModel = loadModelFor(provider)
         val savedUrl = prefs.getString(KEY_CUSTOM_URL, "").orEmpty()
 
         keysText = savedKeys
         modelInputText = savedModel
         customBaseUrlText = savedUrl
-        applyAiConfiguration(provider, parseKeys(savedKeys), savedModel, savedUrl)
+        keyCount = parseKeys(savedKeys).size
+        rebuildOrchestrator()
     }
 
     private fun loadRawKeysFor(provider: KeyProvider): String {
@@ -141,6 +180,10 @@ object RimoRuntime {
         if (current != null) return current
         return if (provider == KeyProvider.GEMINI) prefs.getString(KEY_GEMINI, "").orEmpty() else ""
     }
+
+    private fun loadModelFor(provider: KeyProvider): String =
+        prefs.getString(KEY_MODEL_PREFIX + provider.id, "").orEmpty()
+            .ifBlank { provider.defaultModel }
 
     fun submit(text: String, showOverlay: Boolean = shouldUseOverlay()) {
         engine?.cancelAsk()
@@ -269,7 +312,8 @@ object RimoRuntime {
         keysText = normalizedKeys
         modelInputText = resolvedModel
         customBaseUrlText = resolvedUrl
-        applyAiConfiguration(provider, keys, resolvedModel, resolvedUrl)
+        keyCount = keys.size
+        rebuildOrchestrator()
         messages.add(
             ChatMessage("${provider.displayName} 설정 저장 완료 (키 ${keys.size}개 · 모델: $resolvedModel)", false)
         )
@@ -301,22 +345,42 @@ object RimoRuntime {
     private fun parseKeys(raw: String): List<String> =
         raw.split('\n', ',', '\r').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-    private fun applyAiConfiguration(
-        provider: KeyProvider,
-        keys: List<String>,
-        model: String,
-        customUrl: String
-    ) {
-        keyCount = keys.size
-        val rotator = MultiKeyRotator(providerKeys = mapOf(provider to keys))
+    private fun rebuildOrchestrator() {
+        val allKeys = KeyProvider.entries.associateWith { p ->
+            parseKeys(loadRawKeysFor(p))
+        }
+        val savedCustomUrl = prefs.getString(KEY_CUSTOM_URL, "").orEmpty()
+        val allConfigs = KeyProvider.entries.associateWith { p ->
+            LlmClient.ProviderConfig(
+                provider = p,
+                model = loadModelFor(p),
+                customBaseUrl = if (p == KeyProvider.CUSTOM) savedCustomUrl else p.defaultBaseUrl
+            )
+        }
+
+        val rotator = MultiKeyRotator(providerKeys = allKeys)
         orchestrator = AgentOrchestrator(
             dao = dao,
             llm = LlmClient(
                 rotator = rotator,
                 http = httpClient,
-                model = model,
-                provider = provider,
-                customBaseUrl = customUrl
+                model = loadModelFor(selectedProvider),
+                provider = selectedProvider,
+                customBaseUrl = if (selectedProvider == KeyProvider.CUSTOM) savedCustomUrl else selectedProvider.defaultBaseUrl,
+                providerConfigs = allConfigs,
+                autoRouteEnabled = autoRouteEnabled,
+                fastProvider = fastProvider,
+                complexProvider = complexProvider,
+                onRouteSelected = { isComplex, cfg ->
+                    scope.launch {
+                        activeRouteBadge = if (autoRouteEnabled) {
+                            val label = if (isComplex) "복잡" else "빠름"
+                            "$label · ${cfg.provider.displayName}"
+                        } else {
+                            ""
+                        }
+                    }
+                }
             ),
             actions = actions,
             messageFlow = messageFlow,
