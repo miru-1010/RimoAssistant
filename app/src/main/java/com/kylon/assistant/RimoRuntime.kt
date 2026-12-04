@@ -140,20 +140,20 @@ object RimoRuntime {
         loadProviderState(provider)
     }
 
-    fun setAutoRouteEnabled(enabled: Boolean) {
+    fun fun updateAutoRouteEnabled(enabled: Boolean) {
         autoRouteEnabled = enabled
         prefs.edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
         if (!enabled) activeRouteBadge = ""
         rebuildOrchestrator()
     }
 
-    fun setFastProvider(provider: KeyProvider) {
+    fun updateFastProvider(provider: KeyProvider) {
         fastProvider = provider
         prefs.edit().putString(KEY_FAST_PROVIDER, provider.id).apply()
         rebuildOrchestrator()
     }
 
-    fun setComplexProvider(provider: KeyProvider) {
+    fun updateComplexProvider(provider: KeyProvider) {
         complexProvider = provider
         prefs.edit().putString(KEY_COMPLEX_PROVIDER, provider.id).apply()
         rebuildOrchestrator()
