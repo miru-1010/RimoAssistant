@@ -6,7 +6,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import kotlinx.coroutines.CompletableDeferred
 
-/** 카카오톡 화면 구조에 의존하는 보조 기능. 확실하지 않으면 아무것도 누르지 않는다. */
+/** 카카오톡 자동 전송 및 현재 화면 텍스트 추출 보조 서비스. */
 class KakaoSendService : AccessibilityService() {
 
     private enum class Step { SEARCH, TYPE_NAME, PICK, TYPE_BODY, SEND }
@@ -33,6 +33,44 @@ class KakaoSendService : AccessibilityService() {
     fun disarm() {
         job?.result?.complete(false)
         job = null
+    }
+
+    /** 사용자가 요청할 때만 호출되어 현재 활성 창의 화면 텍스트를 추출한다. */
+    fun captureScreenText(maxChars: Int = 3500): String {
+        val root = rootInActiveWindow ?: return ""
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName) return ""
+
+        val lines = ArrayList<String>(64)
+        var totalLen = 0
+
+        fun walk(node: Node, depth: Int) {
+            if (depth > 40 || totalLen >= maxChars) return
+            if (!node.isVisibleToUser) return
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val candidate = when {
+                text.isNotEmpty() -> text
+                desc.isNotEmpty() && !node.isClickable -> desc
+                else -> ""
+            }
+            if (candidate.isNotEmpty() && lines.lastOrNull() != candidate) {
+                lines += candidate
+                totalLen += candidate.length + 1
+            }
+
+            for (i in 0 until node.childCount) {
+                if (totalLen >= maxChars) break
+                node.getChild(i)?.let { walk(it, depth + 1) }
+            }
+        }
+
+        walk(root, 0)
+        if (lines.isEmpty()) return ""
+
+        val header = if (pkg.isNotEmpty()) "[현재 앱: $pkg]\n" else ""
+        return (header + lines.joinToString("\n")).take(maxChars)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

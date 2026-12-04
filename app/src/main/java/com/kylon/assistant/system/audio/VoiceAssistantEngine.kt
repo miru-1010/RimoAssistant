@@ -74,11 +74,12 @@ class VoiceAssistantEngine(
     private var afterSpeech: ((String) -> Unit)? = null
     private var errorCount = 0
     private var isPaused = false
+    private var isScreenOff = false
     private val watchdog = Runnable { handleError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
 
     // 호출어 발화 패턴 및 말 끊기(Barge-in) 추적용
     private var speechStartMs = 0L
-    private val wakeRmsSamples = mutableListOf<Float>()
+    private var peakWakeRmsDb = -100f
     private var bargeInTriggered = false
     private var lastSpokenNormalized = ""
     private var lastSpeechEndedAt = 0L
@@ -415,7 +416,19 @@ class VoiceAssistantEngine(
         return "누적 ${samples.size}회 [$grade] · 기본음 ${avgPitch.roundToInt()}±${stdPitch}Hz · 평균 ${String.format(Locale.KOREA, "%.1f", avgDur)}초"
     }
 
-    // ---------- 기존 음성 인식 및 TTS (말하는 중 '리모야' 끊기 지원) ----------
+    // ---------- 화면 켜짐/꺼짐 연동 및 음성 인식 / TTS ----------
+
+    /** 화면이 꺼지면 호출 대기와 마이크 점유를 즉시 해제하고, 화면이 켜지면 다시 재개합니다. */
+    fun setScreenInteractive(interactive: Boolean) {
+        isScreenOff = !interactive
+        if (isScreenOff) {
+            if (state == VoiceState.WAKE_WAITING || state == VoiceState.LISTENING_FOLLOW_UP) {
+                stopRecognition()
+            }
+        } else {
+            resumeWakeLoop(RESTART_DELAY_MS)
+        }
+    }
 
     fun startSingleCommand(onResult: (String) -> Unit) {
         if (isEnrolling || !checkAvailable()) return
@@ -453,7 +466,7 @@ class VoiceAssistantEngine(
         wakeCallback = onCommandRecognized
         isWakeLoopEnabled = true
         errorCount = 0
-        if (!isEnrolling && state != VoiceState.LISTENING_COMMAND) {
+        if (!isScreenOff && !isEnrolling && state != VoiceState.LISTENING_COMMAND) {
             stopRecognition()
             resumeWakeLoop(0L)
         }
@@ -484,7 +497,7 @@ class VoiceAssistantEngine(
         isSpeaking = true
         utteranceCount++
 
-        if (isWakeLoopEnabled) {
+        if (isWakeLoopEnabled && !isScreenOff) {
             // 말하는 중에도 '리모야'를 들을 수 있도록 호출 대기 세션을 유지/재시작
             resumeWakeLoop(120L)
         } else {
@@ -594,8 +607,8 @@ class VoiceAssistantEngine(
     }
 
     private fun resumeWakeLoop(delayMs: Long) {
-        // isSpeaking 중에도 '리모야' 호출어를 들을 수 있도록 허용
-        if (!isWakeLoopEnabled || isPaused || isEnrolling) return
+        // 화면이 꺼져 있거나 일시중지·학습 중일 때는 호출 대기를 실행하지 않음
+        if (!isWakeLoopEnabled || isPaused || isScreenOff || isEnrolling) return
         if (state == VoiceState.LISTENING_COMMAND) return
         scheduleListening(VoiceState.WAKE_WAITING, delayMs)
     }
@@ -615,7 +628,7 @@ class VoiceAssistantEngine(
         val currentSession = ++sessionId
         speechStartMs = 0L
         bargeInTriggered = false
-        wakeRmsSamples.clear()
+        peakWakeRmsDb = -100f
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -694,8 +707,8 @@ class VoiceAssistantEngine(
         }
 
         override fun onRmsChanged(rmsdB: Float) {
-            if (session == sessionId && state == VoiceState.WAKE_WAITING) {
-                wakeRmsSamples += rmsdB
+            if (session == sessionId && state == VoiceState.WAKE_WAITING && rmsdB > peakWakeRmsDb) {
+                peakWakeRmsDb = rmsdB
             }
         }
 
@@ -821,9 +834,11 @@ class VoiceAssistantEngine(
 
         if (failedState == VoiceState.WAKE_WAITING) {
             errorCount = if (isSilence) 0 else errorCount + 1
-            // 다른 앱의 마이크 사용 등: 끄지 않고 간격을 늘려 재시도
-            val delay = if (errorCount >= MAX_ERRORS) LONG_RETRY_MS
-            else RESTART_DELAY_MS * (errorCount + 1)
+            val delay = when {
+                errorCount >= MAX_ERRORS -> LONG_RETRY_MS
+                isSilence -> SILENCE_RESTART_DELAY_MS
+                else -> RESTART_DELAY_MS * (errorCount + 1)
+            }
             resumeWakeLoop(delay)
         } else {
             singleCallback = null
@@ -863,6 +878,7 @@ class VoiceAssistantEngine(
         val WHITESPACE_REGEX = Regex("""\s+""")
         val TRIM_CHARS = charArrayOf(' ', ',', '.', '!', '?', '~')
         const val RESTART_DELAY_MS = 400L
+        const val SILENCE_RESTART_DELAY_MS = 750L
         const val CHIME_DELAY_MS = 450L
         const val COMMAND_DELAY_MS = 1000L
         const val LONG_RETRY_MS = 30_000L

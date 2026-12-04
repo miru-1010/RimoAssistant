@@ -1,29 +1,49 @@
 package com.kylon.assistant.system.audio
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.kylon.assistant.MainActivity
 import com.kylon.assistant.RimoRuntime
 
 class RimoVoiceService : Service() {
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> RimoRuntime.voice.setScreenInteractive(false)
+                Intent.ACTION_SCREEN_ON -> RimoRuntime.voice.setScreenInteractive(true)
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         RimoRuntime.init(this)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -38,15 +58,21 @@ class RimoVoiceService : Service() {
         }
         RimoRuntime.isServiceRunning = true
         RimoRuntime.onVoiceFatal = { stopSelf() }
+
         val voice = RimoRuntime.voice
+        val isScreenOn = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        voice.setScreenInteractive(isScreenOn)
         voice.startWakeWordLoop { command -> RimoRuntime.submit(command) }
+
         if (!voice.isWakeLoopEnabled) stopSelf()
         // 마이크 서비스는 백그라운드에서 자동 재시작할 수 없음
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenReceiver) }
         RimoRuntime.onVoiceFatal = null
+        RimoRuntime.voice.setScreenInteractive(true)
         RimoRuntime.voice.stopWakeWordLoop()
         RimoRuntime.isServiceRunning = false
         RimoRuntime.releaseVoiceIfUnused()
@@ -78,27 +104,22 @@ class RimoVoiceService : Service() {
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("리모 대기 중")
-            .setContentText("\"리모야\" 또는 \"헤이 리모\"라고 부르세요.")
+            .setContentText("화면이 켜져 있을 때 \"리모야\"라고 부르세요.")
             .setContentIntent(openApp)
             .addAction(stopAction)
             .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= 30) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            // 백그라운드 길찾기에서 현재 위치를 읽기 위해 필요
-            if (hasLocationPermission()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            startForeground(NOTIF_ID, notification, type)
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
         } else {
             startForeground(NOTIF_ID, notification)
         }
     }.isSuccess
-
-    private fun hasLocationPermission(): Boolean =
-        listOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ).any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
 
     companion object {
         private const val CHANNEL_ID = "rimo_voice"
