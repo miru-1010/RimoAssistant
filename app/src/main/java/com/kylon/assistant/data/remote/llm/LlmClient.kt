@@ -1,8 +1,10 @@
 package com.kylon.assistant.data.remote.llm
 
+import com.kylon.assistant.data.remote.rotator.AllKeysCoolingDownException
 import com.kylon.assistant.data.remote.rotator.ApiHttpException
 import com.kylon.assistant.data.remote.rotator.KeyProvider
 import com.kylon.assistant.data.remote.rotator.MultiKeyRotator
+import com.kylon.assistant.data.remote.rotator.NoKeyConfiguredException
 import com.kylon.assistant.domain.tool.AgentTools
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -31,8 +33,19 @@ class LlmClient(
     private val http: HttpClient = defaultHttpClient(),
     private val model: String = DEFAULT_MODEL,
     private val provider: KeyProvider = KeyProvider.GEMINI,
-    private val customBaseUrl: String = ""
+    private val customBaseUrl: String = "",
+    private val providerConfigs: Map<KeyProvider, ProviderConfig> = emptyMap(),
+    private val autoRouteEnabled: Boolean = false,
+    private val fastProvider: KeyProvider = provider,
+    private val complexProvider: KeyProvider = provider,
+    private val onRouteSelected: ((isComplex: Boolean, config: ProviderConfig) -> Unit)? = null
 ) {
+    data class ProviderConfig(
+        val provider: KeyProvider,
+        val model: String,
+        val customBaseUrl: String = ""
+    )
+
     data class ToolCallRequest(val name: String, val args: JsonObject)
 
     data class LlmResult(
@@ -45,12 +58,84 @@ class LlmClient(
         contents: List<JsonObject>,
         tools: JsonArray = AgentTools.functionDeclarations()
     ): LlmResult {
-        val resolvedModel = model.trim().ifEmpty { provider.defaultModel }
-        return if (provider == KeyProvider.GEMINI) {
+        if (!autoRouteEnabled) {
+            val active = resolveConfig(provider)
+            onRouteSelected?.invoke(false, active)
+            return executeWithConfig(active, systemPrompt, contents, tools)
+        }
+
+        val isComplex = isComplexRequest(extractLatestUserText(contents))
+        val primaryTarget = if (isComplex) complexProvider else fastProvider
+        val fallbackTarget = if (isComplex) fastProvider else complexProvider
+
+        val primaryConfig = resolveConfig(primaryTarget)
+        return try {
+            onRouteSelected?.invoke(isComplex, primaryConfig)
+            executeWithConfig(primaryConfig, systemPrompt, contents, tools)
+        } catch (e: NoKeyConfiguredException) {
+            if (fallbackTarget != primaryTarget && rotator.availableKeyCount(fallbackTarget) > 0) {
+                val fallbackConfig = resolveConfig(fallbackTarget)
+                onRouteSelected?.invoke(isComplex, fallbackConfig)
+                executeWithConfig(fallbackConfig, systemPrompt, contents, tools)
+            } else {
+                throw e
+            }
+        } catch (e: AllKeysCoolingDownException) {
+            if (fallbackTarget != primaryTarget && rotator.availableKeyCount(fallbackTarget) > 0) {
+                val fallbackConfig = resolveConfig(fallbackTarget)
+                onRouteSelected?.invoke(isComplex, fallbackConfig)
+                executeWithConfig(fallbackConfig, systemPrompt, contents, tools)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun resolveConfig(target: KeyProvider): ProviderConfig {
+        val stored = providerConfigs[target]
+        if (stored != null) {
+            return stored.copy(model = stored.model.trim().ifEmpty { target.defaultModel })
+        }
+        val fallbackModel = if (target == provider) model.trim().ifEmpty { target.defaultModel } else target.defaultModel
+        val fallbackUrl = if (target == provider) customBaseUrl else target.defaultBaseUrl
+        return ProviderConfig(target, fallbackModel, fallbackUrl)
+    }
+
+    private suspend fun executeWithConfig(
+        config: ProviderConfig,
+        systemPrompt: String,
+        contents: List<JsonObject>,
+        tools: JsonArray
+    ): LlmResult {
+        val resolvedModel = config.model.trim().ifEmpty { config.provider.defaultModel }
+        return if (config.provider == KeyProvider.GEMINI) {
             generateGemini(systemPrompt, contents, tools, resolvedModel)
         } else {
-            generateOpenAiCompatible(systemPrompt, contents, tools, resolvedModel)
+            generateOpenAiCompatible(config, systemPrompt, contents, tools, resolvedModel)
         }
+    }
+
+    private fun extractLatestUserText(contents: List<JsonObject>): String {
+        for (i in contents.indices.reversed()) {
+            val item = contents[i]
+            val role = (item["role"] as? JsonPrimitive)?.contentOrNull ?: continue
+            if (role != "user") continue
+            val parts = item["parts"] as? JsonArray ?: continue
+            val text = parts.mapNotNull { partEl ->
+                ((partEl as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull
+            }.joinToString(" ").trim()
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+
+    private fun isComplexRequest(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        if (clean.length >= 65 || clean.contains('\n')) return true
+
+        val lower = clean.lowercase()
+        return COMPLEX_KEYWORDS.any { keyword -> lower.contains(keyword) }
     }
 
     private suspend fun generateGemini(
@@ -97,13 +182,14 @@ class LlmClient(
     }
 
     private suspend fun generateOpenAiCompatible(
+        config: ProviderConfig,
         systemPrompt: String,
         contents: List<JsonObject>,
         tools: JsonArray,
         resolvedModel: String
     ): LlmResult {
-        val baseUrl = customBaseUrl.trim()
-            .ifEmpty { provider.defaultBaseUrl }
+        val baseUrl = config.customBaseUrl.trim()
+            .ifEmpty { config.provider.defaultBaseUrl }
             .trimEnd('/')
         require(baseUrl.startsWith("http")) {
             "API 서버 주소(https://...)를 입력해 주세요."
@@ -125,10 +211,10 @@ class LlmClient(
 
         val url = "$baseUrl/chat/completions"
 
-        val raw = rotator.execute(provider) { apiKey ->
+        val raw = rotator.execute(config.provider) { apiKey ->
             val res = http.post(url) {
                 header("Authorization", "Bearer $apiKey")
-                if (provider == KeyProvider.OPENROUTER) {
+                if (config.provider == KeyProvider.OPENROUTER) {
                     header("HTTP-Referer", "https://rimo.assistant")
                     header("X-Title", "RimoAssistant")
                 }
@@ -316,6 +402,14 @@ class LlmClient(
     companion object {
         const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         const val DEFAULT_MODEL = "gemini-2.5-flash"
+
+        private val COMPLEX_KEYWORDS = listOf(
+            "분석", "비교", "차이", "장단점", "원인", "이유", "설명", "자세히",
+            "전략", "계획", "추천", "요약", "정리", "작성", "써줘", "초안",
+            "기획", "번역", "코드", "코딩", "함수", "에러", "디버깅",
+            "계산", "수식", "통계", "리포트", "보고서", "이메일", "자기소개서", "자소서",
+            "python", "kotlin", "java", "sql", "html", "css", "javascript"
+        )
 
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
