@@ -309,7 +309,7 @@ fun MainScreen(
                     ToggleRow(
                         title = "작업 복잡도별 자동 전환",
                         checked = RimoRuntime.autoRouteEnabled,
-                        onToggle = { RimoRuntime.setAutoRouteEnabled(!RimoRuntime.autoRouteEnabled) }
+                        onToggle = { RimoRuntime.updateAutoRouteEnabled(!RimoRuntime.autoRouteEnabled) }
                     )
 
                     if (RimoRuntime.autoRouteEnabled) {
@@ -323,7 +323,7 @@ fun MainScreen(
                         ProviderChipRow(
                             selected = RimoRuntime.fastProvider,
                             showKeyDot = true,
-                            onSelect = { RimoRuntime.setFastProvider(it) }
+                            onSelect = { RimoRuntime.updateFastProvider(it) }
                         )
 
                         Spacer(Modifier.height(8.dp))
@@ -336,7 +336,7 @@ fun MainScreen(
                         ProviderChipRow(
                             selected = RimoRuntime.complexProvider,
                             showKeyDot = true,
-                            onSelect = { RimoRuntime.setComplexProvider(it) }
+                            onSelect = { RimoRuntime.updateComplexProvider(it) }
                         )
 
                         Spacer(Modifier.height(4.dp))
