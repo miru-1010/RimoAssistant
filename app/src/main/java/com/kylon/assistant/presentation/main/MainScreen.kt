@@ -163,9 +163,24 @@ fun MainScreen(
                 text = "리모",
                 color = RimoText,
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
+                fontWeight = FontWeight.Bold
             )
+            if (RimoRuntime.activeRouteBadge.isNotEmpty()) {
+                Spacer(Modifier.size(8.dp))
+                Surface(
+                    color = RimoCard,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = RimoRuntime.activeRouteBadge,
+                        color = RimoAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = { settingsOpen = !settingsOpen }) {
                 Text("설정 ", color = RimoAccent)
                 Text("▾", color = RimoAccent, modifier = Modifier.rotate(arrowRotation))
@@ -191,44 +206,18 @@ fun MainScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 520.dp)
+                        .heightIn(max = 540.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
                     Text("AI 제공자 및 API 키", fontWeight = FontWeight.Bold, color = RimoText)
                     Spacer(Modifier.height(6.dp))
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        KeyProvider.entries.forEach { provider ->
-                            val isSelected = provider == selectedProvider
-                            if (isSelected) {
-                                Button(
-                                    onClick = { RimoRuntime.selectProvider(provider) },
-                                    shape = RoundedCornerShape(RimoCorner),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = RimoAccent,
-                                        contentColor = RimoOnAccent
-                                    )
-                                ) {
-                                    Text(provider.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { RimoRuntime.selectProvider(provider) },
-                                    shape = RoundedCornerShape(RimoCorner),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(provider.displayName, fontSize = 12.sp, color = RimoText)
-                                }
-                            }
-                        }
-                    }
+                    ProviderChipRow(
+                        selected = selectedProvider,
+                        showKeyDot = true,
+                        onSelect = { RimoRuntime.selectProvider(it) }
+                    )
 
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -315,6 +304,49 @@ fun MainScreen(
                             fontSize = 13.sp
                         )
                     }
+
+                    Spacer(Modifier.height(8.dp))
+                    ToggleRow(
+                        title = "작업 복잡도별 자동 전환",
+                        checked = RimoRuntime.autoRouteEnabled,
+                        onToggle = { RimoRuntime.setAutoRouteEnabled(!RimoRuntime.autoRouteEnabled) }
+                    )
+
+                    if (RimoRuntime.autoRouteEnabled) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "빠른 응답 (일상 · 문자/카톡 · 길 안내)",
+                            fontSize = 12.sp,
+                            color = RimoText.copy(alpha = 0.8f)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ProviderChipRow(
+                            selected = RimoRuntime.fastProvider,
+                            showKeyDot = true,
+                            onSelect = { RimoRuntime.setFastProvider(it) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "복잡한 작업 (분석 · 비교 · 요약 · 작성 · 코딩)",
+                            fontSize = 12.sp,
+                            color = RimoText.copy(alpha = 0.8f)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ProviderChipRow(
+                            selected = RimoRuntime.complexProvider,
+                            showKeyDot = true,
+                            onSelect = { RimoRuntime.setComplexProvider(it) }
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "키가 비어 있거나 한도 초과 시 다른 슬롯으로 자동 우회합니다.",
+                            fontSize = 11.sp,
+                            color = RimoText.copy(alpha = 0.65f)
+                        )
+                    }
+
                     Spacer(Modifier.height(10.dp))
                     PermissionRow("다른 앱 위에 표시 허용", overlayGranted, onRequestOverlay)
                     PermissionRow("마이크 허용", micGranted, onRequestMic)
@@ -477,6 +509,47 @@ fun MainScreen(
                 enabled = input.isNotBlank() && !isLoading
             ) {
                 Text("전송")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderChipRow(
+    selected: KeyProvider,
+    showKeyDot: Boolean,
+    onSelect: (KeyProvider) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        KeyProvider.entries.forEach { provider ->
+            val isSelected = provider == selected
+            val hasKey = showKeyDot && RimoRuntime.hasKeysFor(provider)
+            val label = if (hasKey) "${provider.displayName} ✓" else provider.displayName
+            if (isSelected) {
+                Button(
+                    onClick = { onSelect(provider) },
+                    shape = RoundedCornerShape(RimoCorner),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RimoAccent,
+                        contentColor = RimoOnAccent
+                    )
+                ) {
+                    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onSelect(provider) },
+                    shape = RoundedCornerShape(RimoCorner),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(label, fontSize = 12.sp, color = RimoText)
+                }
             }
         }
     }
