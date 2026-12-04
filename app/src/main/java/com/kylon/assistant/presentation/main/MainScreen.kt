@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kylon.assistant.RimoRuntime
+import com.kylon.assistant.data.remote.rotator.KeyProvider
 import com.kylon.assistant.presentation.theme.RimoAccent
 import com.kylon.assistant.presentation.theme.RimoBackground
 import com.kylon.assistant.presentation.theme.RimoCard
@@ -108,8 +110,15 @@ fun MainScreen(
     onToggleTts: () -> Unit,
     onMic: () -> Unit
 ) {
+    val selectedProvider = RimoRuntime.selectedProvider
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var keysInput by rememberSaveable(savedKeysText) { mutableStateOf(savedKeysText) }
+    var keysInput by rememberSaveable(selectedProvider, savedKeysText) { mutableStateOf(savedKeysText) }
+    var modelInput by rememberSaveable(selectedProvider, RimoRuntime.modelInputText) {
+        mutableStateOf(RimoRuntime.modelInputText)
+    }
+    var baseUrlInput by rememberSaveable(selectedProvider, RimoRuntime.customBaseUrlText) {
+        mutableStateOf(RimoRuntime.customBaseUrlText)
+    }
     var contactName by rememberSaveable { mutableStateOf("") }
     var contactPhone by rememberSaveable { mutableStateOf("") }
     var input by rememberSaveable { mutableStateOf("") }
@@ -182,31 +191,126 @@ fun MainScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 460.dp)
+                        .heightIn(max = 520.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    Text("Gemini API 키", fontWeight = FontWeight.Bold, color = RimoText)
-                    Spacer(Modifier.height(4.dp))
-                    Text("여러 개는 줄바꿈 또는 쉼표로 구분합니다.", fontSize = 12.sp, color = RimoText)
+                    Text("AI 제공자 및 API 키", fontWeight = FontWeight.Bold, color = RimoText)
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        KeyProvider.entries.forEach { provider ->
+                            val isSelected = provider == selectedProvider
+                            if (isSelected) {
+                                Button(
+                                    onClick = { RimoRuntime.selectProvider(provider) },
+                                    shape = RoundedCornerShape(RimoCorner),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RimoAccent,
+                                        contentColor = RimoOnAccent
+                                    )
+                                ) {
+                                    Text(provider.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { RimoRuntime.selectProvider(provider) },
+                                    shape = RoundedCornerShape(RimoCorner),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(provider.displayName, fontSize = 12.sp, color = RimoText)
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = modelInput,
+                            onValueChange = { modelInput = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = selectedProvider.defaultModel.ifEmpty { "모델명 입력 (예: gpt-4o-mini)" },
+                                    fontSize = 12.sp,
+                                    color = RimoText.copy(alpha = 0.5f)
+                                )
+                            },
+                            shape = RoundedCornerShape(RimoCorner),
+                            colors = fieldColors()
+                        )
+                        if (selectedProvider.defaultModel.isNotEmpty() && modelInput != selectedProvider.defaultModel) {
+                            Spacer(Modifier.size(6.dp))
+                            TextButton(onClick = { modelInput = selectedProvider.defaultModel }) {
+                                Text("기본모델", color = RimoAccent, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (selectedProvider == KeyProvider.CUSTOM) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = baseUrlInput,
+                            onValueChange = { baseUrlInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = "서버 주소 (예: https://api.deepseek.com/v1)",
+                                    fontSize = 12.sp,
+                                    color = RimoText.copy(alpha = 0.5f)
+                                )
+                            },
+                            shape = RoundedCornerShape(RimoCorner),
+                            colors = fieldColors()
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${selectedProvider.displayName} API 키 (여러 개는 줄바꿈 또는 쉼표로 구분)",
+                        fontSize = 12.sp,
+                        color = RimoText.copy(alpha = 0.8f)
+                    )
+                    Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = keysInput,
                         onValueChange = { keysInput = it },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                         maxLines = 4,
+                        placeholder = {
+                            Text(
+                                text = selectedProvider.keyPlaceholder,
+                                fontSize = 12.sp,
+                                color = RimoText.copy(alpha = 0.45f)
+                            )
+                        },
                         shape = RoundedCornerShape(RimoCorner),
                         colors = fieldColors()
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        SquishyButton(onClick = { onSaveKeys(keysInput) }) {
+                        SquishyButton(onClick = {
+                            RimoRuntime.saveAiSettings(keysInput, modelInput, baseUrlInput)
+                        }) {
                             Text("저장")
                         }
                         Spacer(Modifier.size(12.dp))
                         Text(
-                            text = if (savedKeyCount > 0) "저장된 키 ${savedKeyCount}개" else "저장된 키 없음",
+                            text = if (savedKeyCount > 0) "${selectedProvider.displayName} 키 ${savedKeyCount}개 저장됨"
+                            else "저장된 키 없음",
                             color = if (savedKeyCount > 0) RimoSuccess else RimoWarning,
                             fontSize = 13.sp
                         )
@@ -263,7 +367,11 @@ fun MainScreen(
                     // 연락처 빠른 등록 섹션
                     Text("연락처 등록 (문자·카톡 발송용)", fontWeight = FontWeight.Bold, color = RimoText)
                     Spacer(Modifier.height(4.dp))
-                    Text("음성으로도 '홍길동 번호 010-1234-5678 저장해줘'라고 말할 수 있습니다.", fontSize = 11.sp, color = RimoText.copy(alpha = 0.7f))
+                    Text(
+                        "음성으로도 '홍길동 번호 010-1234-5678 저장해줘'라고 말할 수 있습니다.",
+                        fontSize = 11.sp,
+                        color = RimoText.copy(alpha = 0.7f)
+                    )
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
