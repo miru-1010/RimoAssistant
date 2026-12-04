@@ -1,11 +1,58 @@
 package com.kylon.assistant.data.remote.rotator
 
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 
-enum class KeyProvider { GEMINI, GROQ }
+enum class KeyProvider(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val keyPlaceholder: String
+) {
+    GEMINI(
+        id = "gemini",
+        displayName = "Gemini",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        defaultModel = "gemini-2.5-flash",
+        keyPlaceholder = "AIza..."
+    ),
+    GROQ(
+        id = "groq",
+        displayName = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        defaultModel = "llama-3.3-70b-versatile",
+        keyPlaceholder = "gsk_..."
+    ),
+    OPENROUTER(
+        id = "openrouter",
+        displayName = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "google/gemini-2.0-flash-001",
+        keyPlaceholder = "sk-or-..."
+    ),
+    OPENAI(
+        id = "openai",
+        displayName = "OpenAI",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o-mini",
+        keyPlaceholder = "sk-..."
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "직접 입력",
+        defaultBaseUrl = "",
+        defaultModel = "",
+        keyPlaceholder = "API 키 입력"
+    );
+
+    companion object {
+        fun fromId(id: String?): KeyProvider =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: GEMINI
+    }
+}
 
 class ApiHttpException(val code: Int, val body: String) :
     IOException("HTTP $code: ${body.take(200)}")
@@ -14,16 +61,17 @@ class AllKeysCoolingDownException(
     val provider: KeyProvider,
     val retryAfterMs: Long,
     cause: Throwable?
-) : IOException("모든 ${provider.name} 키가 쿨다운 중 (복구까지 ${retryAfterMs}ms)", cause)
+) : IOException("모든 ${provider.displayName} 키가 쿨다운 중 (복구까지 ${retryAfterMs}ms)", cause)
 
 class NoKeyConfiguredException(val provider: KeyProvider) :
-    IllegalStateException("${provider.name} API 키가 설정되지 않았습니다.")
+    IllegalStateException("${provider.displayName} API 키가 설정되지 않았습니다.")
 
 class MultiKeyRotator(
-    geminiKeys: List<String>,
+    geminiKeys: List<String> = emptyList(),
     groqKeys: List<String> = emptyList(),
+    providerKeys: Map<KeyProvider, List<String>> = emptyMap(),
     private val cooldownMs: Long = 30_000L,
-    private val callTimeoutMs: Long = 8_000L,
+    private val callTimeoutMs: Long = 16_000L,
     private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private class Slot(val key: String) {
@@ -36,12 +84,15 @@ class MultiKeyRotator(
         val cursor = AtomicInteger(0)
     }
 
-    private val pools: Map<KeyProvider, Pool> = mapOf(
-        KeyProvider.GEMINI to Pool(geminiKeys),
-        KeyProvider.GROQ to Pool(groqKeys)
-    )
+    private val pools: Map<KeyProvider, Pool> = KeyProvider.entries.associateWith { provider ->
+        val merged = when (provider) {
+            KeyProvider.GEMINI -> geminiKeys + providerKeys[provider].orEmpty()
+            KeyProvider.GROQ -> groqKeys + providerKeys[provider].orEmpty()
+            else -> providerKeys[provider].orEmpty()
+        }
+        Pool(merged)
+    }
 
-    /** 라운드 로빈으로 쿨다운 중이 아닌 다음 키를 고른다. 없으면 null. */
     private fun acquire(pool: Pool): Slot? {
         val n = pool.slots.size
         if (n == 0) return null
@@ -69,11 +120,6 @@ class MultiKeyRotator(
         return (soonest - now).coerceAtLeast(0L)
     }
 
-    /**
-     * 키 하나로 [block]을 실행한다.
-     * 429 / 타임아웃 / 네트워크 오류 시 해당 키를 쿨다운 격리하고 대기 없이 즉시 다음 키로 전환한다.
-     * 그 외 HTTP 오류는 그대로 던진다.
-     */
     suspend fun <T> execute(provider: KeyProvider, block: suspend (apiKey: String) -> T): T {
         val pool = pools.getValue(provider)
         if (pool.slots.isEmpty()) throw NoKeyConfiguredException(provider)
