@@ -13,8 +13,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -37,10 +36,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,11 +63,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -92,9 +94,17 @@ fun MainScreen(
     savedKeysText: String,
     savedKeyCount: Int,
     overlayGranted: Boolean,
+    micGranted: Boolean,
+    wakeEnabled: Boolean,
+    ttsEnabled: Boolean,
+    isListening: Boolean,
     onSend: (String) -> Unit,
     onSaveKeys: (String) -> Unit,
-    onRequestOverlay: () -> Unit
+    onRequestOverlay: () -> Unit,
+    onRequestMic: () -> Unit,
+    onToggleWake: () -> Unit,
+    onToggleTts: () -> Unit,
+    onMic: () -> Unit
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var keysInput by rememberSaveable(savedKeysText) { mutableStateOf(savedKeysText) }
@@ -165,7 +175,12 @@ fun MainScreen(
                 shape = RoundedCornerShape(RimoCorner),
                 colors = CardDefaults.cardColors(containerColor = RimoCard, contentColor = RimoText)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
                     Text("Gemini API 키", fontWeight = FontWeight.Bold, color = RimoText)
                     Spacer(Modifier.height(4.dp))
                     Text("여러 개는 줄바꿈 또는 쉼표로 구분합니다.", fontSize = 12.sp, color = RimoText)
@@ -192,19 +207,10 @@ fun MainScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = onRequestOverlay,
-                            enabled = !overlayGranted,
-                            shape = RoundedCornerShape(RimoCorner)
-                        ) { Text("다른 앱 위에 표시 허용", color = RimoText) }
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            text = if (overlayGranted) "허용됨" else "미허용",
-                            color = if (overlayGranted) RimoSuccess else RimoWarning,
-                            fontSize = 13.sp
-                        )
-                    }
+                    PermissionRow("다른 앱 위에 표시 허용", overlayGranted, onRequestOverlay)
+                    PermissionRow("마이크 허용", micGranted, onRequestMic)
+                    ToggleRow("호출 대기 (리모야)", wakeEnabled, onToggleWake)
+                    ToggleRow("음성 응답", ttsEnabled, onToggleTts)
                 }
             }
         }
@@ -235,6 +241,10 @@ fun MainScreen(
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            SquishyButton(onClick = onMic) {
+                Text(if (isListening) "듣는 중" else "음성")
+            }
+            Spacer(Modifier.size(8.dp))
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -258,12 +268,40 @@ fun MainScreen(
 }
 
 @Composable
+private fun PermissionRow(title: String, granted: Boolean, onRequest: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(
+            onClick = onRequest,
+            enabled = !granted,
+            shape = RoundedCornerShape(RimoCorner)
+        ) { Text(title, color = RimoText) }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            text = if (granted) "허용됨" else "미허용",
+            color = if (granted) RimoSuccess else RimoWarning,
+            fontSize = 13.sp
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, checked: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = RimoText, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = { onToggle() })
+    }
+}
+
+@Composable
 private fun SquishyBubble(message: ChatMessage) {
     val user = message.fromUser
     var appeared by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(message.id) { appeared = true }
 
-    val scale by animateFloatAsState(
+    val bubbleScale by animateFloatAsState(
         targetValue = if (appeared) 1f else 0.78f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
@@ -271,7 +309,7 @@ private fun SquishyBubble(message: ChatMessage) {
         ),
         label = "bubbleScale"
     )
-    val alpha by animateFloatAsState(
+    val bubbleAlpha by animateFloatAsState(
         targetValue = if (appeared) 1f else 0f,
         animationSpec = tween(180),
         label = "bubbleAlpha"
@@ -280,11 +318,12 @@ private fun SquishyBubble(message: ChatMessage) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(alpha)
-            .scale(
-                scale = scale,
+            .graphicsLayer {
+                scaleX = bubbleScale
+                scaleY = bubbleScale
+                alpha = bubbleAlpha
                 transformOrigin = TransformOrigin(if (user) 1f else 0f, 1f)
-            ),
+            },
         contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart
     ) {
         Surface(

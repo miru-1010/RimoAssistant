@@ -11,7 +11,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.room.Room
+import com.kylon.assistant.data.local.KylonDao
 import com.kylon.assistant.data.local.KylonDatabase
 import com.kylon.assistant.data.remote.llm.LlmClient
 import com.kylon.assistant.data.remote.rotator.MultiKeyRotator
@@ -38,7 +38,10 @@ object RimoRuntime {
 
     private lateinit var appContext: Context
     private lateinit var prefs: SharedPreferences
-    private lateinit var rotator: MultiKeyRotator
+    private lateinit var dao: KylonDao
+    private lateinit var actions: AndroidSystemActions
+    // 키를 다시 저장해도 HTTP 클라이언트는 하나만 재사용
+    private val httpClient by lazy { LlmClient.defaultHttpClient() }
     private lateinit var orchestrator: AgentOrchestrator
     private var initialized = false
 
@@ -79,18 +82,12 @@ object RimoRuntime {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        val db = Room.databaseBuilder(appContext, KylonDatabase::class.java, "kylon.db").build()
-        rotator = MultiKeyRotator()
+        dao = KylonDatabase.getInstance(appContext).kylonDao()
+        actions = AndroidSystemActions(appContext)
         val saved = prefs.getString(KEY_GEMINI, "").orEmpty()
         keysText = saved
         applyKeys(parseKeys(saved))
 
-        orchestrator = AgentOrchestrator(
-            dao = db.kylonDao(),
-            llm = LlmClient(rotator),
-            actions = AndroidSystemActions(appContext),
-            showRouteCard = ::launchRouteCard
-        )
         messages.add(ChatMessage("리모입니다. 요청을 입력해 주세요.", false))
         initialized = true
     }
@@ -155,7 +152,13 @@ object RimoRuntime {
 
     private fun applyKeys(keys: List<String>) {
         keyCount = keys.size
-        rotator.setGeminiKeys(keys)
+        // MultiKeyRotator의 키 목록은 생성 시 고정되므로 새로 만든다
+        orchestrator = AgentOrchestrator(
+            dao = dao,
+            llm = LlmClient(MultiKeyRotator(geminiKeys = keys), httpClient),
+            actions = actions,
+            showRouteCard = ::launchRouteCard
+        )
     }
 
     private fun launchRouteCard(request: RouteCardRequest): Boolean {

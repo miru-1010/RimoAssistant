@@ -121,15 +121,15 @@ class AndroidSystemActions(context: Context) : SystemActions {
         if (isNaverMapInstalled()) {
             val uri = Uri.parse(
                 "nmap://route/$appSeg" +
-                    "?slat=${origin.latitude}&slng=${origin.longitude}&sname=${Uri.encode(startName)}" +
-                    "&dlat=${dest.latitude}&dlng=${dest.longitude}&dname=${Uri.encode(destName)}" +
+                    "?slat=${origin.lat}&slng=${origin.lng}&sname=${Uri.encode(startName)}" +
+                    "&dlat=${dest.lat}&dlng=${dest.lng}&dname=${Uri.encode(destName)}" +
                     "&appname=${appContext.packageName}"
             )
             if (start(Intent(Intent.ACTION_VIEW, uri).setPackage(NAVER_MAP_PKG))) return true
         }
         val web = "https://map.naver.com/p/directions/" +
-            "${origin.longitude},${origin.latitude},${Uri.encode(startName)}/" +
-            "${dest.longitude},${dest.latitude},${Uri.encode(destName)}/-/$webSeg"
+            "${origin.lng},${origin.lat},${Uri.encode(startName)}/" +
+            "${dest.lng},${dest.lat},${Uri.encode(destName)}/-/$webSeg"
         return start(Intent(Intent.ACTION_VIEW, Uri.parse(web)))
     }
 

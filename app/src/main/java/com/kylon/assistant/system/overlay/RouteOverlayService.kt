@@ -312,15 +312,15 @@ class RouteOverlayService : Service() {
         fun createIntent(context: Context, req: RouteCardRequest): Intent =
             Intent(context, RouteOverlayService::class.java).apply {
                 putExtra(EX_ORIGIN_NAME, req.originName)
-                putExtra(EX_ORIGIN_LAT, req.origin.latitude)
-                putExtra(EX_ORIGIN_LNG, req.origin.longitude)
+                putExtra(EX_ORIGIN_LAT, req.origin.lat)
+                putExtra(EX_ORIGIN_LNG, req.origin.lng)
                 putExtra(EX_DEST_NAME, req.destinationName)
-                putExtra(EX_DEST_LAT, req.destination.latitude)
-                putExtra(EX_DEST_LNG, req.destination.longitude)
+                putExtra(EX_DEST_LAT, req.destination.lat)
+                putExtra(EX_DEST_LNG, req.destination.lng)
                 putExtra(EX_MODE, req.mode.name)
                 putExtra(EX_FAV_NAMES, req.favorites.map { it.name }.toTypedArray())
-                putExtra(EX_FAV_LATS, req.favorites.map { it.point.latitude }.toDoubleArray())
-                putExtra(EX_FAV_LNGS, req.favorites.map { it.point.longitude }.toDoubleArray())
+                putExtra(EX_FAV_LATS, req.favorites.map { it.point.lat }.toDoubleArray())
+                putExtra(EX_FAV_LNGS, req.favorites.map { it.point.lng }.toDoubleArray())
             }
     }
 }

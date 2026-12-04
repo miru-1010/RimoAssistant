@@ -31,6 +31,8 @@ class VoiceAssistantEngine(
         private set
     var isSpeaking by mutableStateOf(false)
         private set
+    // setTtsEnabled()와의 JVM 시그니처 충돌 방지
+    @set:JvmName("updateTtsEnabledState")
     var isTtsEnabled by mutableStateOf(true)
         private set
 

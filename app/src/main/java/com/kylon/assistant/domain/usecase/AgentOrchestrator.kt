@@ -5,17 +5,18 @@ import com.kylon.assistant.data.local.entity.MemoryEntity
 import com.kylon.assistant.data.local.entity.PlaceEntity
 import com.kylon.assistant.data.local.entity.RoutineEntity
 import com.kylon.assistant.data.remote.llm.LlmClient
+import com.kylon.assistant.data.remote.rotator.NoKeyConfiguredException
+import com.kylon.assistant.domain.prompt.KylonSystemPrompt
+import com.kylon.assistant.domain.tool.AgentTools
 import com.kylon.assistant.domain.tool.GeoPoint
 import com.kylon.assistant.domain.tool.SystemActions
+import com.kylon.assistant.domain.tool.ToolInvocation
 import com.kylon.assistant.domain.tool.TravelMode
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.asin
@@ -55,8 +56,6 @@ class AgentOrchestrator(
     private val actions: SystemActions,
     private val showRouteCard: (RouteCardRequest) -> Boolean = { false }
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
     suspend fun handle(rawInput: String): String {
         val text = stripWakeWord(rawInput)
         if (text.isBlank()) return "요청 내용을 입력해 주세요."
@@ -177,7 +176,7 @@ class AgentOrchestrator(
 
     private suspend fun loadFavorites(): List<FavoritePlace> =
         runCatching {
-            dao.getFavoritePlaces().map { FavoritePlace(it.name, GeoPoint(it.latitude, it.longitude)) }
+            dao.observeFavoriteRouteTargets().first().map { FavoritePlace(it.name, GeoPoint(it.latitude, it.longitude)) }
         }.getOrDefault(emptyList())
 
     private fun modeLabel(mode: TravelMode): String = when (mode) {
@@ -186,7 +185,11 @@ class AgentOrchestrator(
         TravelMode.CAR -> "자차"
     }
 
-    private suspend fun navigate(destQuery: String, explicit: TravelMode?): String {
+    private suspend fun navigate(
+        destQuery: String,
+        explicit: TravelMode?,
+        originQuery: String? = null
+    ): String {
         val q = destQuery.trim()
         val lookup = lookupPlace(q)
         if (lookup.candidates.size > 1) {
@@ -208,194 +211,225 @@ class AgentOrchestrator(
             destName = q
             dest = g
         }
-        val origin = actions.currentLocation()
-            ?: return "현재 위치를 확인하지 못했습니다. 위치 권한과 GPS를 확인하시거나, 네이버 지도에서 목적지를 검색할까요?"
-        val meters = haversineMeters(origin.latitude, origin.longitude, dest.latitude, dest.longitude)
+        val origin: GeoPoint
+        val originName: String
+        val from = originQuery?.trim()?.takeUnless { it.isBlank() || it == "현재 위치" || it == "여기" }
+        if (from == null) {
+            origin = actions.currentLocation()
+                ?: return "현재 위치를 확인하지 못했습니다. 위치 권한과 GPS를 확인하시거나, 네이버 지도에서 목적지를 검색할까요?"
+            originName = "현재 위치"
+        } else {
+            val found = lookupPlace(from)
+            if (found.candidates.size > 1) {
+                return "'$from'에 해당하는 장소가 여러 곳입니다. 어느 곳인가요? " +
+                    found.candidates.joinToString(" / ") { it.name }
+            }
+            origin = found.place?.let { GeoPoint(it.latitude, it.longitude) }
+                ?: actions.geocode(from)
+                ?: return "출발지 '$from' 위치를 찾지 못했습니다. 정확한 주소나 상호명을 알려주세요."
+            originName = found.place?.name ?: from
+        }
+        val meters = haversineMeters(origin.lat, origin.lng, dest.lat, dest.lng)
         val mode = explicit ?: if (meters <= 800.0) TravelMode.WALK else TravelMode.TRANSIT
         val request = RouteCardRequest(
             origin = origin,
-            originName = "현재 위치",
+            originName = originName,
             destination = dest,
             destinationName = destName,
             mode = mode,
             favorites = loadFavorites()
         )
         if (showRouteCard(request)) {
-            return "$destName까지 직선거리 약 ${formatDistance(meters)}, ${modeLabel(mode)} 기준 안내 카드를 열었습니다."
+            return "${destName}까지 직선거리 약 ${formatDistance(meters)}, ${modeLabel(mode)} 기준 안내 카드를 열었습니다."
         }
         return if (actions.openNaverRoute(origin, dest, destName, mode))
-            "$destName까지 직선거리 약 ${formatDistance(meters)}, 네이버 지도에서 ${modeLabel(mode)} 경로를 열었습니다."
+            "${destName}까지 직선거리 약 ${formatDistance(meters)}, 네이버 지도에서 ${modeLabel(mode)} 경로를 열었습니다."
         else "네이버 지도를 열지 못했습니다. 앱 설치 여부를 확인해 주세요."
     }
 
     // ---------- LLM ----------
 
     private suspend fun handleWithLlm(text: String): String {
-        val raw = runCatching { llm.generate(SYSTEM_PROMPT, buildContext(text)) }
-            .getOrElse { return "응답을 받지 못했습니다. API 키 상태를 확인하신 뒤 다시 시도해 주세요." }
-        val root = parseJson(raw) ?: return raw.trim().ifBlank { "응답이 비어 있습니다. 다시 말씀해 주세요." }
-        val reply = root.str("reply") ?: ""
-        val action = root["action"] as? JsonObject ?: return reply.ifBlank { "요청을 이해하지 못했습니다. 다시 말씀해 주세요." }
-        return runCatching { executeAction(action, reply) }
-            .getOrElse { "요청을 실행하지 못했습니다. 잠시 후 다시 시도해 주세요." }
+        val result: LlmClient.LlmResult = try {
+            llm.generate(
+                systemPrompt = KylonSystemPrompt.build(nowText(), memorySummary()),
+                contents = listOf(LlmClient.userContent(text))
+            )
+        } catch (e: NoKeyConfiguredException) {
+            return "API 키가 없습니다. 설정에서 Gemini API 키를 저장해 주세요."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return "응답을 받지 못했습니다. API 키와 네트워크 상태를 확인하신 뒤 다시 시도해 주세요."
+        }
+
+        if (result.toolCalls.isEmpty()) {
+            return result.text ?: "응답이 비어 있습니다. 다시 말씀해 주세요."
+        }
+
+        val replies = mutableListOf<String>()
+        for (call in result.toolCalls) {
+            replies += try {
+                execute(AgentTools.parse(call.name, call.args))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "요청을 실행하지 못했습니다. 잠시 후 다시 시도해 주세요."
+            }
+        }
+        return replies.joinToString("\n")
     }
 
-    private suspend fun buildContext(text: String): String {
+    private fun nowText(): String {
         val now = LocalDateTime.now()
         val dow = now.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
-        val memories = runCatching { dao.getAllMemories() }.getOrDefault(emptyList())
-            .take(30).joinToString("; ") { "${it.key}=${it.value}" }
-        val routines = runCatching { dao.getAllRoutines() }.getOrDefault(emptyList())
-            .joinToString("\n") {
-                "id=${it.id} | ${it.title} | ${it.timeString} | ${it.rrule} | 건너뜀=${it.skippedDates.joinToString(",")}"
-            }
-        return buildString {
-            appendLine("[현재 시각] ${now.toLocalDate()} ($dow) ${"%02d:%02d".format(now.hour, now.minute)}")
-            appendLine("[기억] ${memories.ifBlank { "없음" }}")
-            appendLine("[루틴] ${routines.ifBlank { "없음" }}")
-            append("[사용자 요청] $text")
-        }
+        return "${now.toLocalDate()} ($dow) ${"%02d:%02d".format(now.hour, now.minute)}"
     }
 
-    private fun parseJson(raw: String): JsonObject? {
-        val s = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val start = s.indexOf('{')
-        val end = s.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching { json.parseToJsonElement(s.substring(start, end + 1)) as? JsonObject }.getOrNull()
+    private suspend fun memorySummary(): String =
+        runCatching { dao.getAllMemories() }.getOrDefault(emptyList())
+            .take(30)
+            .joinToString("\n") { "${it.key}=${it.value}" }
+            .ifBlank { "없음" }
+
+    private suspend fun execute(call: ToolInvocation): String = when (call) {
+        is ToolInvocation.NavigateMap -> navigate(call.destination, parseMode(call.mode), call.origin)
+        is ToolInvocation.ManageRoutine -> manageRoutine(call)
+        is ToolInvocation.ManageMemory -> manageMemory(call)
+        is ToolInvocation.LaunchApp -> launch(call)
+        is ToolInvocation.Invalid -> "${call.reason} 다시 말씀해 주세요."
     }
 
-    private suspend fun executeAction(a: JsonObject, reply: String): String {
-        return when (a.str("tool")) {
-            "navigate_map" -> {
-                val dest = a.str("destination") ?: return reply.ifBlank { "목적지를 알려주세요." }
-                navigate(dest, parseMode(a.str("mode")))
-            }
-            "manage_routine" -> manageRoutine(a, reply)
-            "manage_memory" -> manageMemory(a, reply)
-            "launch_app" -> {
-                val app = a.str("app") ?: return reply.ifBlank { "실행할 앱 이름을 알려주세요." }
-                launchReply(app, reply)
-            }
-            "set_alarm" -> {
-                val h = a.int("hour")
-                val m = a.int("minute") ?: 0
-                if (h == null || h !in 0..23 || m !in 0..59) return reply.ifBlank { "알람 시각을 알려주세요." }
-                if (actions.setAlarm(h, m, a.str("label"))) reply.ifBlank { setAlarmReply(h, m, null) }
-                else "알람을 설정하지 못했습니다. 시계 앱에서 직접 설정해 주세요."
-            }
-            "set_timer" -> {
-                val sec = a.int("seconds")
-                if (sec == null || sec <= 0) return reply.ifBlank { "타이머 시간을 알려주세요." }
-                if (actions.setTimer(sec, a.str("label"))) reply.ifBlank { setTimerReply(sec, null) }
-                else "타이머를 설정하지 못했습니다. 시계 앱에서 직접 설정해 주세요."
-            }
-            else -> reply.ifBlank { "요청을 이해하지 못했습니다. 다시 말씀해 주세요." }
+    private fun launch(call: ToolInvocation.LaunchApp): String = when (call.action) {
+        "open_app" -> call.appName?.let { launchReply(it, null) } ?: "실행할 앱 이름을 알려주세요."
+        "set_alarm" -> {
+            val h = call.hour
+            val m = call.minute ?: 0
+            if (h == null || h !in 0..23 || m !in 0..59) "알람 시각을 알려주세요."
+            else setAlarmReply(h, m, call.label)
         }
+        "set_timer" -> {
+            val sec = call.seconds
+            if (sec == null || sec <= 0) "타이머 시간을 알려주세요."
+            else setTimerReply(sec, call.label)
+        }
+        else -> "요청을 이해하지 못했습니다. 다시 말씀해 주세요."
     }
 
     // ---------- 루틴 ----------
 
-    private suspend fun manageRoutine(a: JsonObject, reply: String): String {
-        return when (a.str("op")) {
+    private suspend fun manageRoutine(call: ToolInvocation.ManageRoutine): String =
+        when (call.action) {
             "list" -> {
                 val all = dao.getAllRoutines()
                 if (all.isEmpty()) "등록된 루틴이 없습니다."
                 else all.joinToString("\n") { "${it.id}. ${it.title} (${it.timeString}, ${it.rrule})" }
             }
-            "add" -> {
-                val title = a.str("title") ?: return "루틴 이름을 알려주세요."
-                val time = a.str("time") ?: return "루틴 시간을 알려주세요."
-                val place = a.str("place")?.let { lookupPlace(it).place }
-                dao.insertRoutine(
-                    RoutineEntity(
-                        id = 0,
-                        title = title,
-                        rrule = a.str("rrule") ?: "FREQ=DAILY",
-                        timeString = time,
-                        placeId = place?.id,
-                        supplies = a.strList("supplies"),
-                        preAlertMinutes = a.int("preAlertMinutes") ?: 0,
-                        skippedDates = emptyList()
-                    )
-                )
-                reply.ifBlank { "$title 루틴을 등록했습니다." }
-            }
-            "skip" -> {
-                val all = dao.getAllRoutines()
-                val idText = a.str("routineId")
-                val title = a.str("title")
-                val routine = all.firstOrNull { idText != null && it.id.toString() == idText }
-                    ?: all.firstOrNull { title != null && it.title.contains(title) }
-                if (routine == null) "해당 루틴을 찾지 못했습니다. 루틴 목록을 보여드릴까요?"
-                else {
-                    dao.addSkippedDate(routine.id, a.str("date") ?: LocalDate.now().toString())
-                    reply.ifBlank { "${routine.title} 루틴을 해당 날짜에 건너뛰도록 설정했습니다." }
-                }
-            }
-            else -> reply.ifBlank { "루틴 요청을 이해하지 못했습니다. 다시 말씀해 주세요." }
+            "register" -> registerRoutine(call)
+            "skip_once" -> skipRoutine(call.title)
+            else -> "루틴 요청을 이해하지 못했습니다. 다시 말씀해 주세요."
         }
+
+    private suspend fun registerRoutine(call: ToolInvocation.ManageRoutine): String {
+        val title = call.title ?: return "루틴 이름을 알려주세요."
+        val match = call.time?.let { Regex("(\\d{1,2}):(\\d{2})").matchEntire(it) }
+            ?: return "루틴 시간을 알려주세요."
+        val hour = match.groupValues[1].toInt()
+        val minute = match.groupValues[2].toInt()
+        if (hour > 23 || minute > 59) return "루틴 시간을 다시 알려주세요."
+
+        val day = call.dayOfMonth?.takeIf { it in 1..31 }
+        val rrule = when (call.cycle) {
+            "weekly" -> {
+                val d = call.dayOfWeek?.takeIf { it in 1..7 } ?: return "무슨 요일인가요?"
+                "FREQ=WEEKLY;BYDAY=${WEEKDAYS[d - 1]}"
+            }
+            "monthly" -> "FREQ=MONTHLY;BYMONTHDAY=${day ?: return "매월 며칠인가요?"}"
+            "yearly" -> {
+                val month = call.month?.takeIf { it in 1..12 } ?: return "몇 월인가요?"
+                "FREQ=YEARLY;BYMONTH=$month;BYMONTHDAY=${day ?: return "며칠인가요?"}"
+            }
+            else -> return "반복 주기를 알려주세요. 매주, 매월, 매년 중 하나입니다."
+        }
+        dao.insertRoutine(
+            RoutineEntity(
+                title = title,
+                rrule = rrule,
+                timeString = "%02d:%02d".format(hour, minute)
+            )
+        )
+        return "$title 루틴을 등록했습니다."
+    }
+
+    private suspend fun skipRoutine(title: String?): String {
+        if (title == null) return "건너뛸 루틴 이름을 알려주세요."
+        val matches = dao.searchRoutines(title)
+        if (matches.isEmpty()) return "해당 루틴을 찾지 못했습니다. 루틴 목록을 보여드릴까요?"
+        if (matches.size > 1) {
+            return "어느 루틴인가요? " + matches.take(3)
+                .mapIndexed { i, r -> "${i + 1}) ${r.title} ${r.timeString}" }
+                .joinToString(" / ")
+        }
+        val routine = matches.first()
+        val date = nextDate(routine)
+            ?: return "다음 일정을 계산하지 못했습니다. 루틴을 다시 등록해 주세요."
+        dao.addSkippedDate(routine.id, date.toString())
+        return "${routine.title} 루틴을 $date 하루 건너뜁니다."
+    }
+
+    /** 아직 지나지 않았고 건너뛰지 않은 가장 가까운 실행일 */
+    private fun nextDate(routine: RoutineEntity): LocalDate? {
+        val rule = routine.rrule.split(';').associate {
+            it.substringBefore('=') to it.substringAfter('=', "")
+        }
+        val days = rule["BYDAY"]?.split(',')
+        val monthDay = rule["BYMONTHDAY"]?.toIntOrNull()
+        val month = rule["BYMONTH"]?.toIntOrNull()
+        val today = LocalDate.now()
+        val time = runCatching { LocalTime.parse(routine.timeString) }.getOrNull()
+        val first = if (time != null && time <= LocalTime.now()) today.plusDays(1) else today
+        // 2월 29일 루틴까지 찾을 수 있도록 8년 범위
+        return (0L..2922L).asSequence()
+            .map { first.plusDays(it) }
+            .firstOrNull { d ->
+                (days == null || WEEKDAYS[d.dayOfWeek.value - 1] in days) &&
+                    (monthDay == null || d.dayOfMonth == monthDay) &&
+                    (month == null || d.monthValue == month) &&
+                    d.toString() !in routine.skippedDates
+            }
     }
 
     // ---------- 기억 ----------
 
-    private suspend fun manageMemory(a: JsonObject, reply: String): String {
-        return when (a.str("op")) {
-            "save" -> {
-                val key = a.str("key") ?: return "저장할 항목 이름을 알려주세요."
-                val value = a.str("value") ?: return "저장할 내용을 알려주세요."
-                val now = System.currentTimeMillis()
-                val existing = dao.getMemoryByKey(key)
-                dao.upsertMemory(
-                    existing?.copy(value = value, updatedAt = now)
-                        ?: MemoryEntity(id = 0, key = key, value = value, updatedAt = now)
-                )
-                reply.ifBlank { "$key 항목을 기억했습니다." }
-            }
+    private suspend fun manageMemory(call: ToolInvocation.ManageMemory): String =
+        when (call.action) {
+            "save" -> saveMemory(call.key, call.value)
             "get" -> {
-                val key = a.str("key") ?: return "조회할 항목 이름을 알려주세요."
-                dao.getMemoryByKey(key)?.value ?: "$key 항목에 저장된 내용이 없습니다."
+                val key = call.key
+                if (key == null) "조회할 항목 이름을 알려주세요."
+                else dao.getMemoryByKey(key)?.value ?: "$key 항목에 저장된 내용이 없습니다."
             }
             "list" -> {
                 val all = dao.getAllMemories()
                 if (all.isEmpty()) "저장된 기억이 없습니다."
                 else all.joinToString("\n") { "${it.key}: ${it.value}" }
             }
-            else -> reply.ifBlank { "기억 요청을 이해하지 못했습니다. 다시 말씀해 주세요." }
+            else -> "기억 요청을 이해하지 못했습니다. 다시 말씀해 주세요."
         }
+
+    private suspend fun saveMemory(key: String?, value: String?): String {
+        if (key == null) return "저장할 항목 이름을 알려주세요."
+        if (value == null) return "저장할 내용을 알려주세요."
+        val now = System.currentTimeMillis()
+        val existing = dao.getMemoryByKey(key)
+        dao.upsertMemory(
+            existing?.copy(value = value, updatedAt = now)
+                ?: MemoryEntity(key = key, value = value, updatedAt = now)
+        )
+        return "$key 항목을 기억했습니다."
     }
 
-    // ---------- JSON 헬퍼 ----------
-
-    private fun JsonObject.str(k: String): String? =
-        (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
-
-    private fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.intOrNull
-
-    private fun JsonObject.strList(k: String): List<String> =
-        (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
-
     private companion object {
-        val SYSTEM_PROMPT = """
-당신은 1인용 모바일 AI 비서 '리모(RIMO)'입니다.
-말투: 호칭 생략, 감탄사·사과·이모지·부연 설명 없이 건조하고 담백한 존댓말. reply는 결과와 확인 질문만 1~2문장.
-실행은 아래 tool로만 요청합니다. 다른 앱 제어와 메시지 전송은 하지 않습니다.
-확인 규칙:
-1) 되돌릴 수 있고 사용자에게만 영향이 있으면 확인 없이 바로 실행하고 한 줄로 보고합니다.
-2) 외부에 영향이 있으면 tool을 none으로 두고 초안을 보여준 뒤 "보낼까요?"라고 묻습니다.
-3) 대상이 모호하면 tool을 none으로 두고 선택지를 제시합니다.
-4) 실패하거나 불가능하면 대안을 함께 제시합니다.
-이동수단: 사용자가 명시하지 않으면 mode는 null입니다(앱이 직선거리 800m 이하 도보, 초과 대중교통으로 결정).
-출력은 JSON 객체 하나만, 코드블록과 설명 없이:
-{"reply":"...","action":{"tool":"none"}}
-tool별 필드:
-- navigate_map: destination(문자열), mode("walk"|"transit"|"car"|null)
-- manage_routine: op("add"|"list"|"skip"), title, rrule(RFC5545 예: FREQ=WEEKLY;BYDAY=MO,WE), time("HH:mm"), place(장소명 또는 null), supplies(문자열 배열), preAlertMinutes(정수), routineId(정수), date("yyyy-MM-dd")
-- manage_memory: op("save"|"get"|"list"), key, value
-- launch_app: app
-- set_alarm: hour, minute, label
-- set_timer: seconds, label
-reply는 실행 성공 시 사용자에게 그대로 보여줄 보고 문장이며, 확인이 필요하면 질문 문장입니다.
-        """.trimIndent()
+        val WEEKDAYS = listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
     }
 }
