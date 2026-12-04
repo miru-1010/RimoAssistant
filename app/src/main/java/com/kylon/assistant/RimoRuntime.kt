@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.kylon.assistant.data.local.KylonDao
 import com.kylon.assistant.data.local.KylonDatabase
 import com.kylon.assistant.data.remote.llm.LlmClient
+import com.kylon.assistant.data.remote.rotator.KeyProvider
 import com.kylon.assistant.data.remote.rotator.MultiKeyRotator
 import com.kylon.assistant.domain.usecase.AgentOrchestrator
 import com.kylon.assistant.domain.usecase.MessageFlow
@@ -41,6 +42,10 @@ object RimoRuntime {
 
     private const val PREFS = "rimo_prefs"
     private const val KEY_GEMINI = "gemini_keys"
+    private const val KEY_PROVIDER = "ai_provider"
+    private const val KEY_KEYS_PREFIX = "ai_keys_"
+    private const val KEY_MODEL_PREFIX = "ai_model_"
+    private const val KEY_CUSTOM_URL = "ai_custom_base_url"
     private const val KEY_TTS = "tts_enabled"
     private const val KEY_CONTACTS_UI = "saved_contacts_ui"
 
@@ -49,7 +54,6 @@ object RimoRuntime {
     private lateinit var dao: KylonDao
     private lateinit var actions: AndroidSystemActions
     private lateinit var messageFlow: MessageFlow
-    // 키를 다시 저장해도 HTTP 클라이언트는 하나만 재사용
     private val httpClient by lazy { LlmClient.defaultHttpClient() }
     private lateinit var orchestrator: AgentOrchestrator
     private var initialized = false
@@ -65,6 +69,12 @@ object RimoRuntime {
     val savedContacts = mutableStateListOf<SavedContactItem>()
     var isLoading by mutableStateOf(false)
         private set
+    var selectedProvider by mutableStateOf(KeyProvider.GEMINI)
+        private set
+    var modelInputText by mutableStateOf(KeyProvider.GEMINI.defaultModel)
+        private set
+    var customBaseUrlText by mutableStateOf("")
+        private set
     var keysText by mutableStateOf("")
         private set
     var keyCount by mutableIntStateOf(0)
@@ -73,7 +83,6 @@ object RimoRuntime {
     var isServiceRunning by mutableStateOf(false)
     var isUiAlive = false
 
-    /** 대기 서비스가 설정하는 콜백 */
     var onVoiceFatal: (() -> Unit)? = null
 
     val voice: VoiceAssistantEngine
@@ -101,13 +110,36 @@ object RimoRuntime {
             db.contactDao(),
             AndroidMessageGateway(appContext)
         )
-        val saved = prefs.getString(KEY_GEMINI, "").orEmpty()
-        keysText = saved
-        applyKeys(parseKeys(saved))
+        val savedProvider = KeyProvider.fromId(prefs.getString(KEY_PROVIDER, KeyProvider.GEMINI.id))
+        loadProviderState(savedProvider)
         loadSavedContactsUi()
 
         messages.add(ChatMessage("리모입니다. 요청을 입력해 주세요.", false))
         initialized = true
+    }
+
+    fun selectProvider(provider: KeyProvider) {
+        prefs.edit().putString(KEY_PROVIDER, provider.id).apply()
+        loadProviderState(provider)
+    }
+
+    private fun loadProviderState(provider: KeyProvider) {
+        selectedProvider = provider
+        val savedKeys = loadRawKeysFor(provider)
+        val savedModel = prefs.getString(KEY_MODEL_PREFIX + provider.id, "").orEmpty()
+            .ifBlank { provider.defaultModel }
+        val savedUrl = prefs.getString(KEY_CUSTOM_URL, "").orEmpty()
+
+        keysText = savedKeys
+        modelInputText = savedModel
+        customBaseUrlText = savedUrl
+        applyAiConfiguration(provider, parseKeys(savedKeys), savedModel, savedUrl)
+    }
+
+    private fun loadRawKeysFor(provider: KeyProvider): String {
+        val current = prefs.getString(KEY_KEYS_PREFIX + provider.id, null)
+        if (current != null) return current
+        return if (provider == KeyProvider.GEMINI) prefs.getString(KEY_GEMINI, "").orEmpty() else ""
     }
 
     fun submit(text: String, showOverlay: Boolean = shouldUseOverlay()) {
@@ -185,7 +217,7 @@ object RimoRuntime {
                 MessageConfirmOverlay.hide(appContext)
                 if (showOverlay) AssistantOverlayService.showThinking(appContext)
                 val reply = runCatching { withContext(Dispatchers.Default) { block() } }
-                    .getOrElse { "요청 처리 중 오류가 발생했습니다. 다시 시도해 주세요." }
+                    .getOrElse { "요청 처리 중 오류가 발생했습니다. API 키와 모델명을 확인해 주세요." }
                 messages.add(ChatMessage(reply, false))
                 val p = messageFlow.pending
                 if (p != null) {
@@ -212,12 +244,35 @@ object RimoRuntime {
     }
 
     fun saveKeys(raw: String) {
-        val keys = parseKeys(raw)
-        val normalized = keys.joinToString("\n")
-        prefs.edit().putString(KEY_GEMINI, normalized).apply()
-        keysText = normalized
-        applyKeys(keys)
-        messages.add(ChatMessage("API 키 ${keys.size}개를 저장했습니다.", false))
+        saveAiSettings(raw, modelInputText, customBaseUrlText)
+    }
+
+    fun saveAiSettings(rawKeys: String, rawModel: String, rawCustomBaseUrl: String = customBaseUrlText) {
+        val provider = selectedProvider
+        val keys = parseKeys(rawKeys)
+        val normalizedKeys = keys.joinToString("\n")
+        val resolvedModel = rawModel.trim().ifEmpty { provider.defaultModel }
+        val resolvedUrl = rawCustomBaseUrl.trim()
+
+        prefs.edit().apply {
+            putString(KEY_PROVIDER, provider.id)
+            putString(KEY_KEYS_PREFIX + provider.id, normalizedKeys)
+            if (provider == KeyProvider.GEMINI) {
+                putString(KEY_GEMINI, normalizedKeys)
+            }
+            putString(KEY_MODEL_PREFIX + provider.id, resolvedModel)
+            if (provider == KeyProvider.CUSTOM) {
+                putString(KEY_CUSTOM_URL, resolvedUrl)
+            }
+        }.apply()
+
+        keysText = normalizedKeys
+        modelInputText = resolvedModel
+        customBaseUrlText = resolvedUrl
+        applyAiConfiguration(provider, keys, resolvedModel, resolvedUrl)
+        messages.add(
+            ChatMessage("${provider.displayName} 설정 저장 완료 (키 ${keys.size}개 · 모델: $resolvedModel)", false)
+        )
     }
 
     fun setTtsEnabled(enabled: Boolean) {
@@ -230,14 +285,12 @@ object RimoRuntime {
         Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
     }
 
-    /** 화면과 서비스가 모두 없을 때만 음성 자원을 해제 */
     fun releaseVoiceIfUnused() {
         if (isUiAlive || isServiceRunning) return
         engine?.destroy()
         engine = null
     }
 
-    /** 대기 서비스가 동작 중이고 앱 화면이 앞에 없을 때만 팝업 사용 */
     private fun shouldUseOverlay(): Boolean {
         if (!isServiceRunning || !Settings.canDrawOverlays(appContext)) return false
         val info = ActivityManager.RunningAppProcessInfo()
@@ -248,12 +301,23 @@ object RimoRuntime {
     private fun parseKeys(raw: String): List<String> =
         raw.split('\n', ',', '\r').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-    private fun applyKeys(keys: List<String>) {
+    private fun applyAiConfiguration(
+        provider: KeyProvider,
+        keys: List<String>,
+        model: String,
+        customUrl: String
+    ) {
         keyCount = keys.size
-        // MultiKeyRotator의 키 목록은 생성 시 고정되므로 새로 만든다
+        val rotator = MultiKeyRotator(providerKeys = mapOf(provider to keys))
         orchestrator = AgentOrchestrator(
             dao = dao,
-            llm = LlmClient(MultiKeyRotator(geminiKeys = keys), httpClient),
+            llm = LlmClient(
+                rotator = rotator,
+                http = httpClient,
+                model = model,
+                provider = provider,
+                customBaseUrl = customUrl
+            ),
             actions = actions,
             messageFlow = messageFlow,
             showRouteCard = ::launchRouteCard
